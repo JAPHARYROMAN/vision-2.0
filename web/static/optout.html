@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Remove your site from VISION</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/optout.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">VISION</a>
+  </header>
+
+  <main class="prose">
+    <h1>Remove your site from VISION</h1>
+    <p>VISION indexes publicly reachable video pages and honours <code>robots.txt</code> and <code>noindex</code>. To stop VISION from crawling or listing a domain and all of its subdomains, prove that you control it. Everything already indexed from it is removed as soon as the proof checks out.</p>
+
+    <form id="request-form" class="stack">
+      <label for="domain">Domain</label>
+      <input id="domain" name="domain" placeholder="example.com" required autocomplete="off" spellcheck="false">
+      <label for="reason">Reason <span class="muted">(optional)</span></label>
+      <textarea id="reason" name="reason" rows="3" maxlength="1000"></textarea>
+      <button type="submit">Get verification steps</button>
+    </form>
+
+    <section id="steps" hidden>
+      <h2>Prove you control <span id="steps-domain"></span></h2>
+      <p>Do <strong>one</strong> of these, then press Verify.</p>
+      <h3>Option 1: DNS TXT record</h3>
+      <dl class="kv">
+        <dt>Name</dt><dd><code id="dns-name"></code></dd>
+        <dt>Value</dt><dd><code id="dns-value"></code></dd>
+      </dl>
+      <h3>Option 2: a file on the site</h3>
+      <dl class="kv">
+        <dt>URL</dt><dd><code id="file-url"></code></dd>
+        <dt>Content</dt><dd><code id="file-content"></code></dd>
+      </dl>
+      <button id="verify" type="button">Verify</button>
+    </section>
+
+    <p id="result" class="message" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -99,5 +100,40 @@ func (mc *MemoryCache) Set(_ context.Context, key string, m Manifest, ttl time.D
 	mc.mu.Lock()
 	defer mc.mu.Unlock()
 	mc.m[key] = memEntry{m: m, expires: mc.now().Add(ttl)}
+	return nil
+}
+
+// Invalidator is implemented by caches that can drop every region's manifest
+// for a work, used when routes are purged or removed.
+type Invalidator interface {
+	InvalidateWork(ctx context.Context, workID string) error
+}
+
+// InvalidateWork deletes all cached manifests for workID.
+func (rc *RedisCache) InvalidateWork(ctx context.Context, workID string) error {
+	iter := rc.c.Scan(ctx, 0, cacheKey(workID, "*"), 100).Iterator()
+	var keys []string
+	for iter.Next(ctx) {
+		keys = append(keys, iter.Val())
+	}
+	if err := iter.Err(); err != nil {
+		return err
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return rc.c.Del(ctx, keys...).Err()
+}
+
+// InvalidateWork deletes all cached manifests for workID.
+func (mc *MemoryCache) InvalidateWork(_ context.Context, workID string) error {
+	mc.mu.Lock()
+	defer mc.mu.Unlock()
+	prefix := cacheKey(workID, "")
+	for k := range mc.m {
+		if strings.HasPrefix(k, prefix) {
+			delete(mc.m, k)
+		}
+	}
 	return nil
 }

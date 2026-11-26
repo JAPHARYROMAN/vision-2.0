@@ -34,15 +34,16 @@ func ValidRegion(s string) bool { return regionRE.MatchString(s) }
 
 // Work is a canonical work as shown to users.
 type Work struct {
-	ID          string         `json:"id"`
-	Type        string         `json:"type"` // MOVIE, SERIES, EPISODE, WEB_VIDEO
-	Title       string         `json:"title"`
-	Year        int            `json:"year,omitempty"`
-	RuntimeSec  int            `json:"runtimeSec,omitempty"`
-	Overview    string         `json:"overview,omitempty"`
-	PosterPath  string         `json:"posterPath,omitempty"` // TMDB image path, e.g. "/abc.jpg"
-	Popularity  float64        `json:"-"`
-	ExternalIDs map[string]any `json:"externalIds"`
+	ID           string         `json:"id"`
+	Type         string         `json:"type"` // MOVIE, SERIES, EPISODE, WEB_VIDEO
+	Title        string         `json:"title"`
+	Year         int            `json:"year,omitempty"`
+	RuntimeSec   int            `json:"runtimeSec,omitempty"`
+	Overview     string         `json:"overview,omitempty"`
+	PosterPath   string         `json:"posterPath,omitempty"`   // TMDB image path, e.g. "/abc.jpg"
+	ThumbnailURL string         `json:"thumbnailUrl,omitempty"` // full URL, for open-web videos
+	Popularity   float64        `json:"-"`
+	ExternalIDs  map[string]any `json:"externalIds"`
 }
 
 // TMDBRef returns the TMDB namespace and id for a work, if it has one.
@@ -103,12 +104,13 @@ type Repo struct{ db *pgxpool.Pool }
 func NewRepo(db *pgxpool.Pool) *Repo { return &Repo{db: db} }
 
 const workColumns = `id::text, work_type, title, COALESCE(release_year, 0), COALESCE(runtime_sec, 0),
-	COALESCE(metadata->>'overview', ''), COALESCE(metadata->>'poster_path', ''), popularity, external_ids`
+	COALESCE(metadata->>'overview', ''), COALESCE(metadata->>'poster_path', ''),
+	COALESCE(metadata->>'thumbnail_url', ''), popularity, external_ids`
 
 func scanWork(row pgx.Row) (Work, error) {
 	var w Work
 	var ext []byte
-	err := row.Scan(&w.ID, &w.Type, &w.Title, &w.Year, &w.RuntimeSec, &w.Overview, &w.PosterPath, &w.Popularity, &ext)
+	err := row.Scan(&w.ID, &w.Type, &w.Title, &w.Year, &w.RuntimeSec, &w.Overview, &w.PosterPath, &w.ThumbnailURL, &w.Popularity, &ext)
 	if err != nil {
 		return Work{}, err
 	}

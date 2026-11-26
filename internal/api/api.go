@@ -15,12 +15,15 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"vision/internal/catalog"
+	"vision/internal/optout"
 	"vision/internal/resolver"
 	"vision/internal/tmdb"
 )
@@ -36,19 +39,27 @@ type Resolver interface {
 	Stream(ctx context.Context, workID, region string, emit func(resolver.Event) error) error
 }
 
+// OptOut is the Domain Rejection Registry.
+type OptOut interface {
+	Request(ctx context.Context, domain, reason string) (optout.Pending, error)
+	Verify(ctx context.Context, domain string) (optout.Outcome, error)
+}
+
 // Config configures the server.
 type Config struct {
 	DefaultRegion string // used when a request has no region; default "US"
 	Static        fs.FS  // web app files; nil disables the UI
+	OptOut        OptOut // nil disables the opt-out endpoints
 }
 
 // Server is the HTTP handler.
 type Server struct {
-	works Works
-	res   Resolver
-	cfg   Config
-	log   *slog.Logger
-	mux   *http.ServeMux
+	works   Works
+	res     Resolver
+	cfg     Config
+	log     *slog.Logger
+	mux     *http.ServeMux
+	limiter *rateLimiter
 }
 
 // New builds the handler.
@@ -67,6 +78,11 @@ func New(works Works, res Resolver, cfg Config, log *slog.Logger) *Server {
 	s.mux.HandleFunc("GET /api/v1/search", s.search)
 	s.mux.HandleFunc("GET /api/v1/works/{id}", s.work)
 	s.mux.HandleFunc("GET /api/v1/resolve/{id}", s.resolve)
+	if cfg.OptOut != nil {
+		s.limiter = newRateLimiter(10, time.Minute)
+		s.mux.HandleFunc("POST /api/v1/optout", s.optOutRequest)
+		s.mux.HandleFunc("POST /api/v1/optout/verify", s.optOutVerify)
+	}
 	s.mux.HandleFunc("GET /api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})
@@ -79,7 +95,9 @@ func New(works Works, res Resolver, cfg Config, log *slog.Logger) *Server {
 // ServeHTTP adds security headers and request logging around the routes.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https://image.tmdb.org; "+
+	// Thumbnails of open-web videos come from many hosts, so images may load
+	// from any HTTPS origin; the app sets referrerpolicy="no-referrer" on them.
+	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https:; "+
 		"script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -116,10 +134,120 @@ type workDTO struct {
 
 func toDTO(w catalog.Work) workDTO {
 	d := workDTO{Work: w}
-	if w.PosterPath != "" {
+	switch {
+	case w.PosterPath != "":
 		d.PosterURL = tmdb.ImageBaseURL + "w342" + w.PosterPath
+	case strings.HasPrefix(w.ThumbnailURL, "https://"):
+		d.PosterURL = w.ThumbnailURL
 	}
 	return d
+}
+
+// ---------- opt-out registry ----------
+
+type optOutBody struct {
+	Domain string `json:"domain"`
+	Reason string `json:"reason"`
+}
+
+// readOptOut enforces JSON (which a cross-site form cannot send without a CORS
+// preflight), a small body, and the per-client rate limit.
+func (s *Server) readOptOut(w http.ResponseWriter, r *http.Request) (optOutBody, bool) {
+	var b optOutBody
+	if !s.limiter.allow(clientIP(r)) {
+		writeError(w, http.StatusTooManyRequests, "too many requests; try again in a minute")
+		return b, false
+	}
+	if ct, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";"); strings.TrimSpace(ct) != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "send application/json")
+		return b, false
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&b); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return b, false
+	}
+	return b, true
+}
+
+func (s *Server) optOutRequest(w http.ResponseWriter, r *http.Request) {
+	b, ok := s.readOptOut(w, r)
+	if !ok {
+		return
+	}
+	p, err := s.cfg.OptOut.Request(r.Context(), b.Domain, b.Reason)
+	if errors.Is(err, optout.ErrInvalidDomain) {
+		writeError(w, http.StatusBadRequest, "enter a registrable domain such as example.com")
+		return
+	}
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) optOutVerify(w http.ResponseWriter, r *http.Request) {
+	b, ok := s.readOptOut(w, r)
+	if !ok {
+		return
+	}
+	out, err := s.cfg.OptOut.Verify(r.Context(), b.Domain)
+	switch {
+	case errors.Is(err, optout.ErrInvalidDomain):
+		writeError(w, http.StatusBadRequest, "enter a registrable domain such as example.com")
+	case errors.Is(err, optout.ErrNoRequest):
+		writeError(w, http.StatusNotFound, "no opt-out request for this domain; request one first")
+	case err != nil:
+		s.internal(w, r, err)
+	default:
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// rateLimiter is a fixed-window counter per client address.
+type rateLimiter struct {
+	mu     sync.Mutex
+	limit  int
+	window time.Duration
+	now    func() time.Time
+	hits   map[string]*windowCount
+}
+
+type windowCount struct {
+	start time.Time
+	n     int
+}
+
+func newRateLimiter(limit int, window time.Duration) *rateLimiter {
+	return &rateLimiter{limit: limit, window: window, now: time.Now, hits: map[string]*windowCount{}}
+}
+
+func (l *rateLimiter) allow(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	if len(l.hits) > 10000 { // bound memory: drop expired windows
+		for k, c := range l.hits {
+			if now.Sub(c.start) >= l.window {
+				delete(l.hits, k)
+			}
+		}
+	}
+	c, ok := l.hits[key]
+	if !ok || now.Sub(c.start) >= l.window {
+		l.hits[key] = &windowCount{start: now, n: 1}
+		return true
+	}
+	c.n++
+	return c.n <= l.limit
 }
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {

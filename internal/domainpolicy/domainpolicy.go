@@ -73,11 +73,31 @@ func domainFromOrigin(origin string) (string, error) {
 	return Domain(u.Hostname()), nil
 }
 
-// Status returns the governance status for a domain. Unknown domains are Allowed.
+// Parents returns host and each parent domain with at least two labels:
+// "a.b.example.com" gives [a.b.example.com b.example.com example.com].
+func Parents(host string) []string {
+	d := Domain(host)
+	labels := strings.Split(d, ".")
+	var out []string
+	for i := 0; i+1 < len(labels); i++ {
+		out = append(out, strings.Join(labels[i:], "."))
+	}
+	if len(out) == 0 && d != "" {
+		out = []string{d}
+	}
+	return out
+}
+
+// Status returns the governance status that applies to host: the status of
+// the most specific listed domain among host and its parents that is not
+// ALLOWED, so opting out example.com also covers www.example.com.
+// Unknown domains are Allowed.
 func (s *Store) Status(ctx context.Context, host string) (Status, error) {
 	var st string
-	err := s.db.QueryRow(ctx,
-		`SELECT status FROM domain_policies WHERE domain = $1`, Domain(host)).Scan(&st)
+	err := s.db.QueryRow(ctx, `
+		SELECT status FROM domain_policies
+		WHERE domain = ANY($1) AND status <> 'ALLOWED'
+		ORDER BY length(domain) DESC LIMIT 1`, Parents(host)).Scan(&st)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Allowed, nil
 	}
@@ -87,8 +107,8 @@ func (s *Store) Status(ctx context.Context, host string) (Status, error) {
 	return Status(st), nil
 }
 
-// CheckAllowed returns ErrRejected (wrapped with the reason) unless the
-// domain's status is Allowed.
+// CheckAllowed returns ErrRejected (wrapped with the reason) unless host and
+// all its parent domains are Allowed.
 func (s *Store) CheckAllowed(ctx context.Context, host string) error {
 	st, err := s.Status(ctx, host)
 	if err != nil {

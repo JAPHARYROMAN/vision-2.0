@@ -31,7 +31,11 @@ import (
 
 	"vision/internal/api"
 	"vision/internal/catalog"
+	"vision/internal/domainpolicy"
+	"vision/internal/frontier"
+	"vision/internal/ingest"
 	"vision/internal/netgate"
+	"vision/internal/optout"
 	"vision/internal/resolver"
 	"vision/internal/tmdb"
 	"vision/web"
@@ -141,7 +145,25 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	if !catalog.ValidRegion(region) {
 		return fmt.Errorf("VISION_DEFAULT_REGION %q is not a two-letter country code", region)
 	}
-	handler := api.New(repo, res, api.Config{DefaultRegion: region, Static: web.Static()}, log)
+	gate := netgate.New(netgate.DefaultConfig())
+	optOut := &optout.Service{
+		DB:       pool,
+		Policies: domainpolicy.New(pool),
+		Routes:   ingest.NewStore(pool),
+		Frontier: frontier.NewStore(pool),
+		Gate:     gate,
+		Client:   netgate.NewHTTPClient(gate, netgate.DefaultClientOptions()),
+	}
+	if inv, ok := cache.(resolver.Invalidator); ok {
+		optOut.Invalidate = func(ctx context.Context, ids []string) {
+			for _, id := range ids {
+				if err := inv.InvalidateWork(ctx, id); err != nil {
+					log.Warn("cache invalidation failed", "work", id, "err", err)
+				}
+			}
+		}
+	}
+	handler := api.New(repo, res, api.Config{DefaultRegion: region, Static: web.Static(), OptOut: optOut}, log)
 
 	srv := &http.Server{
 		Addr:              env("VISION_ADDR", "127.0.0.1:8080"),

@@ -3,9 +3,9 @@ package catalog
 import (
 	"context"
 	"errors"
-	"os"
 	"testing"
 	"time"
+	"vision/internal/testdb"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -84,10 +84,7 @@ func TestImporterStopsAtLastPageAndSkipsMissing(t *testing.T) {
 // Database tests: run with VISION_TEST_DATABASE_URL pointing at a migrated database.
 func testRepo(t *testing.T) *Repo {
 	t.Helper()
-	dsn := os.Getenv("VISION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("VISION_TEST_DATABASE_URL not set")
-	}
+	dsn := testdb.URL(t)
 	pool, err := pgxpool.New(context.Background(), dsn)
 	if err != nil {
 		t.Fatal(err)

@@ -381,3 +381,42 @@ func TestRedisCacheRoundTrip(t *testing.T) {
 	}
 	rc.c.Del(ctx, key)
 }
+
+func TestInvalidateWork(t *testing.T) {
+	ctx := context.Background()
+	mc := NewMemoryCache()
+	other := "11111111-1111-4111-8111-111111111111"
+	for _, k := range []string{cacheKey(workID, "US"), cacheKey(workID, "TZ"), cacheKey(other, "US")} {
+		mc.Set(ctx, k, Manifest{}, time.Minute)
+	}
+	if err := mc.InvalidateWork(ctx, workID); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]bool{cacheKey(workID, "US"): false, cacheKey(workID, "TZ"): false, cacheKey(other, "US"): true} {
+		if _, _, ok, _ := mc.Get(ctx, k); ok != want {
+			t.Errorf("%s present=%v want %v", k, ok, want)
+		}
+	}
+
+	url := os.Getenv("VISION_TEST_REDIS_URL")
+	if url == "" {
+		return
+	}
+	rc, err := NewRedisCache(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	rc.Set(ctx, cacheKey(workID, "US"), Manifest{}, time.Minute)
+	rc.Set(ctx, cacheKey(other, "US"), Manifest{}, time.Minute)
+	if err := rc.InvalidateWork(ctx, workID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok, _ := rc.Get(ctx, cacheKey(workID, "US")); ok {
+		t.Fatal("redis entry survived invalidation")
+	}
+	if _, _, ok, _ := rc.Get(ctx, cacheKey(other, "US")); !ok {
+		t.Fatal("unrelated redis entry was deleted")
+	}
+	rc.c.Del(ctx, cacheKey(other, "US"))
+}

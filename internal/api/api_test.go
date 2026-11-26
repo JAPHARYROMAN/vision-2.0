@@ -14,6 +14,7 @@ import (
 	"testing/fstest"
 
 	"vision/internal/catalog"
+	"vision/internal/optout"
 	"vision/internal/resolver"
 )
 
@@ -220,7 +221,7 @@ func TestSecurityHeadersAndStatic(t *testing.T) {
 		t.Fatalf("index: %d %s", rec.Code, rec.Body)
 	}
 	csp := rec.Header().Get("Content-Security-Policy")
-	for _, want := range []string{"default-src 'self'", "script-src 'self'", "frame-ancestors 'none'", "img-src 'self' https://image.tmdb.org"} {
+	for _, want := range []string{"default-src 'self'", "script-src 'self'", "frame-ancestors 'none'", "img-src 'self' https:"} {
 		if !strings.Contains(csp, want) {
 			t.Errorf("CSP missing %q: %s", want, csp)
 		}
@@ -230,5 +231,85 @@ func TestSecurityHeadersAndStatic(t *testing.T) {
 	}
 	if rec := do(t, s, "GET", "/healthz", nil); rec.Code != 200 {
 		t.Fatalf("healthz %d", rec.Code)
+	}
+}
+
+type fakeOptOut struct{}
+
+func (fakeOptOut) Request(_ context.Context, domain, _ string) (optout.Pending, error) {
+	if domain == "co.uk" {
+		return optout.Pending{}, optout.ErrInvalidDomain
+	}
+	return optout.Pending{Domain: domain, DNSName: "_vision-optout." + domain, DNSValue: "vision-optout-x"}, nil
+}
+
+func (fakeOptOut) Verify(_ context.Context, domain string) (optout.Outcome, error) {
+	if domain == "unknown.example" {
+		return optout.Outcome{}, optout.ErrNoRequest
+	}
+	return optout.Outcome{Domain: domain, Verified: true, Method: "DNS_TXT", RoutesPurged: 3}, nil
+}
+
+func postJSON(t *testing.T, h http.Handler, path, body, ctype, ip string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("POST", path, strings.NewReader(body))
+	if ctype != "" {
+		req.Header.Set("Content-Type", ctype)
+	}
+	req.RemoteAddr = ip + ":1234"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestOptOutEndpoints(t *testing.T) {
+	s := New(&fakeWorks{}, &fakeResolver{}, Config{OptOut: fakeOptOut{}}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	rec := postJSON(t, s, "/api/v1/optout", `{"domain":"example.com","reason":"x"}`, "application/json", "10.0.0.1")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"dnsName":"_vision-optout.example.com"`) {
+		t.Fatalf("request: %d %s", rec.Code, rec.Body)
+	}
+	if rec := postJSON(t, s, "/api/v1/optout", `{"domain":"co.uk"}`, "application/json; charset=utf-8", "10.0.0.1"); rec.Code != 400 {
+		t.Fatalf("public suffix: %d", rec.Code)
+	}
+	if rec := postJSON(t, s, "/api/v1/optout", `domain=example.com`, "application/x-www-form-urlencoded", "10.0.0.1"); rec.Code != 415 {
+		t.Fatalf("form posts must be refused: %d", rec.Code)
+	}
+	if rec := postJSON(t, s, "/api/v1/optout", `{bad`, "application/json", "10.0.0.1"); rec.Code != 400 {
+		t.Fatalf("bad JSON: %d", rec.Code)
+	}
+	if rec := postJSON(t, s, "/api/v1/optout/verify", `{"domain":"example.com"}`, "application/json", "10.0.0.2"); rec.Code != 200 ||
+		!strings.Contains(rec.Body.String(), `"routesPurged":3`) {
+		t.Fatalf("verify: %d %s", rec.Code, rec.Body)
+	}
+	if rec := postJSON(t, s, "/api/v1/optout/verify", `{"domain":"unknown.example"}`, "application/json", "10.0.0.2"); rec.Code != 404 {
+		t.Fatalf("verify unknown: %d", rec.Code)
+	}
+	if rec := do(t, s, "GET", "/api/v1/optout", nil); rec.Code == 200 {
+		t.Fatal("GET must not be routed to the opt-out handler")
+	}
+}
+
+func TestOptOutRateLimit(t *testing.T) {
+	s := New(&fakeWorks{}, &fakeResolver{}, Config{OptOut: fakeOptOut{}}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	codes := map[int]int{}
+	for i := 0; i < 12; i++ {
+		codes[postJSON(t, s, "/api/v1/optout", `{"domain":"example.com"}`, "application/json", "10.9.9.9").Code]++
+	}
+	if codes[200] != 10 || codes[429] != 2 {
+		t.Fatalf("codes = %v, want 10x200 then 429", codes)
+	}
+	if rec := postJSON(t, s, "/api/v1/optout", `{"domain":"example.com"}`, "application/json", "10.9.9.8"); rec.Code != 200 {
+		t.Fatal("another client must not be limited")
+	}
+}
+
+func TestWebVideoThumbnailBecomesPosterURL(t *testing.T) {
+	d := toDTO(catalog.Work{Type: "WEB_VIDEO", ThumbnailURL: "https://tube.example/t.jpg"})
+	if d.PosterURL != "https://tube.example/t.jpg" {
+		t.Fatalf("posterUrl = %q", d.PosterURL)
+	}
+	if d := toDTO(catalog.Work{ThumbnailURL: "http://insecure.example/t.jpg"}); d.PosterURL != "" {
+		t.Fatal("non-HTTPS thumbnails must not be used")
 	}
 }

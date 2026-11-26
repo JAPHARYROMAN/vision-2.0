@@ -8,20 +8,28 @@ A neutral, clearnet-only media index and universal availability resolver.
 
 ## Status
 
-Phases 0 and 1 of the build plan are done.
+Phases 0, 1 and 2 of the build plan are done.
 
 | Piece | Where |
 |---|---|
 | Clearnet gate: scheme/port rules, darknet and gateway blocking, DNS + CIDR validation with IP pinning, redirect re-checks | `internal/netgate` |
 | robots.txt per RFC 9309, cached for 24 hours | `internal/robots` |
-| Domain policy store: opt-outs, darknet blocks, persisted robots.txt | `internal/domainpolicy` |
+| Domain policy store: opt-outs (covering subdomains), darknet blocks, persisted robots.txt | `internal/domainpolicy` |
 | Schema migrations | `db/migrations` |
 | TMDB client: popular titles, details, watch providers | `internal/tmdb` |
 | Catalog: canonical works, title search, commercial availability, TMDB import | `internal/catalog` |
 | Availability resolver: Redis L1 cache, 6 h commercial tier, open-web tier, streaming | `internal/resolver` |
 | HTTP API with Server-Sent Events, plus the web app | `internal/api`, `web/` |
 | Server and importer | `cmd/resolver` |
-| One-URL gate check and fetch | `cmd/crawler` |
+| Page extraction: JSON-LD, OpenGraph, `<video>`, player iframes, oEmbed links, robots meta | `internal/extract` |
+| Sitemaps and video sitemaps, gzip, sitemap indexes | `internal/sitemap` |
+| Durable crawl frontier with leases and adaptive re-crawl | `internal/frontier` |
+| Per-domain politeness, Tier 1 fetcher (never downloads media) | `internal/politeness`, `internal/fetch` |
+| PeerTube and Internet Archive sources | `internal/sources` |
+| Route ingest, verified-ID linking only (A9), liveness bookkeeping | `internal/ingest` |
+| Per-host liveness rules (A3) | `internal/hosts` |
+| Domain opt-out registry with DNS or file proof, purge | `internal/optout`, `/optout.html` |
+| Crawler, verifier, seeding | `internal/crawler`, `cmd/crawler` |
 
 ## Development
 
@@ -78,15 +86,32 @@ curl -N -H "Accept: text/event-stream" "http://127.0.0.1:8080/api/v1/resolve/<wo
 go test ./...
 ```
 
-Database and cache tests are skipped unless these are set:
+Database and cache tests are skipped unless these are set. Tests need their **own** database, whose name must contain "test": some of them claim or delete rows broadly, and the test helper refuses any other database. Create it once:
 
 ```sh
-export VISION_TEST_DATABASE_URL="$VISION_DATABASE_URL"
+docker compose -f deploy/docker-compose.yml exec -T postgres psql -U vision -d vision -c "CREATE DATABASE vision_test OWNER vision;"
+MSYS_NO_PATHCONV=1 docker compose -f deploy/docker-compose.yml run --rm migrate   -path=/migrations -database="postgres://vision:vision-dev-only@postgres:5432/vision_test?sslmode=disable" up
+```
+
+```sh
+export VISION_TEST_DATABASE_URL="postgres://vision:vision-dev-only@localhost:55432/vision_test?sslmode=disable"
 export VISION_TEST_REDIS_URL="$VISION_REDIS_URL"
+go test -p 1 ./...
 ```
 
-### Crawler gate check
+### 4. Crawl the open web
 
 ```sh
-go run ./cmd/crawler check https://archive.org/details/movies
+go run ./cmd/crawler seed-peertube -limit 20     # largest healthy PeerTube instances
+go run ./cmd/crawler seed-archive                # Internet Archive moving-image collections
+go run ./cmd/crawler seed-site https://example.org   # a site's sitemaps, from its robots.txt
+go run ./cmd/crawler crawl -workers 16           # until interrupted; add -for 10m to stop
+go run ./cmd/crawler verify                      # liveness re-checks for routes due
+go run ./cmd/crawler purge                       # sweep opted-out domains
+go run ./cmd/crawler stats
+go run ./cmd/crawler check https://archive.org/details/movies   # one URL through every gate
 ```
+
+Every request the crawler makes, including sitemap, API and liveness requests, passes the clearnet gate, the opt-out registry, robots.txt for `VISIONBot`, and per-domain politeness (one request in flight, `Crawl-delay` or 1 s). Audio and video files are never downloaded. Set `VISION_REDIS_URL` so removals clear cached results immediately.
+
+Site owners can opt out at `/optout.html` on the server.

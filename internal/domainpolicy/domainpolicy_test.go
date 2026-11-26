@@ -3,9 +3,10 @@ package domainpolicy
 import (
 	"context"
 	"errors"
-	"os"
+	"strings"
 	"testing"
 	"time"
+	"vision/internal/testdb"
 
 	"vision/internal/robots"
 )
@@ -15,10 +16,7 @@ import (
 // otherwise.
 func testStore(t *testing.T) *Store {
 	t.Helper()
-	dsn := os.Getenv("VISION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("VISION_TEST_DATABASE_URL not set")
-	}
+	dsn := testdb.URL(t)
 	s, err := Connect(context.Background(), dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -64,6 +62,30 @@ func TestStatusLifecycle(t *testing.T) {
 	}
 	if err := s.SetStatus(ctx, host, Status("BOGUS"), ""); err == nil {
 		t.Fatal("unknown status must be refused")
+	}
+}
+
+func TestParents(t *testing.T) {
+	got := strings.Join(Parents("A.b.Example.com."), ",")
+	if got != "a.b.example.com,b.example.com,example.com" {
+		t.Fatalf("Parents = %s", got)
+	}
+	if got := strings.Join(Parents("localhost"), ","); got != "localhost" {
+		t.Fatalf("single label = %s", got)
+	}
+}
+
+func TestOptOutCoversSubdomains(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	if err := s.SetStatus(ctx, "parent.dp-test.example", OptedOut, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CheckAllowed(ctx, "www.parent.dp-test.example"); !errors.Is(err, ErrRejected) {
+		t.Fatalf("subdomain of an opted-out domain must be rejected, got %v", err)
+	}
+	if err := s.CheckAllowed(ctx, "otherparent.dp-test.example"); err != nil {
+		t.Fatalf("sibling must stay allowed: %v", err)
 	}
 }
 

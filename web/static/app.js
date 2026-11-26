@@ -62,6 +62,10 @@ function safeURL(raw) {
   }
 }
 
+function typeLabel(type) {
+  return { SERIES: "Series", MOVIE: "Film", EPISODE: "Episode", WEB_VIDEO: "Video" }[type] || "";
+}
+
 function setView(...nodes) {
   view.replaceChildren(...nodes);
 }
@@ -117,9 +121,9 @@ async function showSearch(q) {
       list.append(
         el("li", {},
           el("a", { class: "card", href: `#/work/${encodeURIComponent(w.id)}` },
-            poster ? el("img", { src: poster, alt: "", loading: "lazy" }) : el("div", { class: "noposter" }),
+            poster ? el("img", { src: poster, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }) : el("div", { class: "noposter" }),
             el("span", { class: "card-title" }, w.title),
-            el("span", { class: "card-meta" }, [w.year, w.type === "SERIES" ? "Series" : "Film"].filter(Boolean).join(" · ")),
+            el("span", { class: "card-meta" }, [w.year, typeLabel(w.type)].filter(Boolean).join(" · ")),
           ),
         ),
       );
@@ -181,10 +185,10 @@ function showWork(id) {
 
 function renderWorkHeader(node, w) {
   const poster = safeURL(w.posterUrl);
-  const meta = [w.year, w.type === "SERIES" ? "Series" : "Film", w.runtimeSec ? `${Math.round(w.runtimeSec / 60)} min` : null]
+  const meta = [w.year, typeLabel(w.type), w.runtimeSec ? `${Math.round(w.runtimeSec / 60)} min` : null]
     .filter(Boolean).join(" · ");
   node.replaceChildren(
-    poster ? el("img", { class: "poster", src: poster, alt: `Poster for ${w.title}` }) : el("div", { class: "noposter poster" }),
+    poster ? el("img", { class: "poster", src: poster, alt: `Poster for ${w.title}`, referrerpolicy: "no-referrer" }) : el("div", { class: "noposter poster" }),
     el("div", { class: "work-text" },
       el("h1", {}, w.title),
       el("p", { class: "card-meta" }, meta),
@@ -207,7 +211,7 @@ function renderRoutes(node, routes) {
       list.append(
         el("li", {},
           el("a", { class: "route", href: href || "#", target: "_blank", rel: "noopener noreferrer" },
-            logo ? el("img", { src: logo, alt: "", width: 40, height: 40 }) : el("span", { class: "nologo" }),
+            logo ? el("img", { src: logo, alt: "", width: 40, height: 40, referrerpolicy: "no-referrer" }) : el("span", { class: "nologo" }),
             el("span", { class: "route-name" }, name),
             el("span", { class: "route-how" }, `Open on ${r.domain}`),
           ),
