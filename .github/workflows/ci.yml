@@ -1,0 +1,59 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: vision
+          POSTGRES_PASSWORD: vision-ci
+          POSTGRES_DB: vision
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U vision -d vision"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://vision:vision-ci@localhost:5432/vision?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Run gofmt on:"; echo "$unformatted"; exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: Install migrate
+        run: go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@v4.18.1
+
+      - name: Migrations apply, roll back, and re-apply
+        run: |
+          migrate -path db/migrations -database "$DATABASE_URL" up
+          migrate -path db/migrations -database "$DATABASE_URL" down -all
+          migrate -path db/migrations -database "$DATABASE_URL" up
+
+      - name: Tests (race detector, database tests enabled)
+        env:
+          VISION_TEST_DATABASE_URL: ${{ env.DATABASE_URL }}
+        run: go test -race -count=1 ./...
