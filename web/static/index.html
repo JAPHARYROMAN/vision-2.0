@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VISION</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#/">VISION</a>
+    <form id="search-form" class="search" role="search">
+      <label class="visually-hidden" for="q">Search titles</label>
+      <input id="q" name="q" type="search" placeholder="Search films and series" autocomplete="off" required>
+      <button type="submit">Search</button>
+    </form>
+    <label class="region">
+      <span>Region</span>
+      <input id="region" maxlength="2" size="2" pattern="[A-Za-z]{2}" title="Two-letter country code, such as US or TZ" aria-describedby="region-help">
+      <span id="region-help" class="visually-hidden">Two-letter country code</span>
+    </label>
+  </header>
+
+  <main id="view" tabindex="-1" aria-live="polite"></main>
+
+  <footer class="foot">
+    <p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+    <p id="attribution"></p>
+  </footer>
+</body>
+</html>

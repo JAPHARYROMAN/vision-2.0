@@ -25,6 +25,15 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 20
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
     env:
       DATABASE_URL: postgres://vision:vision-ci@localhost:5432/vision?sslmode=disable
     steps:
@@ -56,4 +65,5 @@ jobs:
       - name: Tests (race detector, database tests enabled)
         env:
           VISION_TEST_DATABASE_URL: ${{ env.DATABASE_URL }}
-        run: go test -race -count=1 ./...
+          VISION_TEST_REDIS_URL: redis://localhost:6379/0
+        run: go test -race -count=1 -p 1 ./...
