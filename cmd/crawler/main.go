@@ -7,7 +7,7 @@
 //	crawler seed-archive [-collections ...]   queue Internet Archive collections
 //	crawler crawl [-workers 8] [-for 0]       crawl the frontier (until stopped, or for a duration)
 //	crawler verify [-batch 200] [-for 0]      re-check routes that are due (liveness)
-//	crawler purge                             purge content of opted-out and blocked domains
+//	crawler purge [-every 6h]                 purge opted-out and blocked domains (repeat with -every)
 //	crawler stats                             frontier and index counts
 //
 // Environment: VISION_DATABASE_URL (required except for check),
@@ -50,7 +50,7 @@ const usage = `usage: crawler <command> [flags]
   seed-archive [-collections a,b] queue Internet Archive collections
   crawl [-workers 8] [-for 10m]   crawl the frontier
   verify [-batch 200] [-for 10m]  re-check due routes
-  purge                           purge opted-out domains
+  purge [-every 6h]               purge opted-out domains (repeating with -every)
   stats                           show counts`
 
 func main() {
@@ -161,6 +161,7 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 		"comma-separated Internet Archive collections")
 	batch := fs.Int("batch", 200, "routes per verification batch")
 	dur := fs.Duration("for", 0, "stop after this long (0 = until interrupted)")
+	every := fs.Duration("every", 0, "purge: repeat the sweep at this interval (0 = run once)")
 	fs.Parse(args)
 
 	e, err := setup(ctx, log, *workers)
@@ -217,11 +218,25 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 		stopStats()
 		return err
 	case "purge":
-		domains, routes, err := e.optout.Sweep(ctx)
-		if err != nil {
-			return err
+		for {
+			domains, routes, err := e.optout.Sweep(ctx)
+			if err != nil {
+				if *every == 0 || ctx.Err() != nil {
+					return err
+				}
+				log.Error("purge sweep failed; will retry", "err", err)
+			} else {
+				log.Info("purge sweep finished", "domains", domains, "routes_removed", routes)
+			}
+			if *every == 0 {
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(*every):
+			}
 		}
-		log.Info("purge sweep finished", "domains", domains, "routes_removed", routes)
 	case "stats":
 		return printStats(ctx, e.pool, c.Frontier, os.Stdout)
 	default:

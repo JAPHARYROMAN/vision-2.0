@@ -1,10 +1,42 @@
-# Local development stack for VISION.
-# Start:   docker compose -f deploy/docker-compose.yml up -d
-# Migrate: docker compose -f deploy/docker-compose.yml run --rm migrate
+# Local stack for VISION.
+#
+#   Start database and cache:     docker compose -f deploy/docker-compose.yml up -d
+#   Migrate:                      docker compose -f deploy/docker-compose.yml run --rm migrate
+#   Run the crawler continuously: docker compose -f deploy/docker-compose.yml --profile crawler up -d --build
+#   Watch it:                     docker compose -f deploy/docker-compose.yml logs -f crawler
+#   Stop it:                      docker compose -f deploy/docker-compose.yml --profile crawler stop crawler verifier sweeper
+#
+# Everything restarts automatically after a crash or reboot (with Docker
+# Desktop set to start on login) until stopped explicitly.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"   # long-running services must not fill the disk with logs
+    max-file: "5"
+
+x-vision: &vision
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+  image: vision:local
+  profiles: ["crawler"]
+  restart: unless-stopped
+  logging: *logging
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  environment:
+    VISION_DATABASE_URL: postgres://vision:vision-dev-only@postgres:5432/vision?sslmode=disable
+    VISION_REDIS_URL: redis://redis:6379/0
 
 services:
   postgres:
     image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: vision
       POSTGRES_PASSWORD: vision-dev-only
@@ -21,6 +53,8 @@ services:
 
   redis:
     image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    logging: *logging
     ports:
       - "127.0.0.1:${VISION_REDIS_PORT:-56379}:6379"
     healthcheck:
@@ -41,6 +75,21 @@ services:
       - "-path=/migrations"
       - "-database=postgres://vision:vision-dev-only@postgres:5432/vision?sslmode=disable"
       - "up"
+
+  # Crawls the frontier: pages, sitemaps, PeerTube and Internet Archive.
+  crawler:
+    <<: *vision
+    command: ["crawl", "-workers", "${VISION_CRAWL_WORKERS:-16}"]
+
+  # Re-checks routes that are due (every 3 days per route) and retires dead ones.
+  verifier:
+    <<: *vision
+    command: ["verify", "-workers", "8", "-batch", "200"]
+
+  # Safety net for the 24-hour opt-out promise: purges opted-out domains.
+  sweeper:
+    <<: *vision
+    command: ["purge", "-every", "6h"]
 
 volumes:
   pgdata:

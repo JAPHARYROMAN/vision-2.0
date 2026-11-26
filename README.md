@@ -115,3 +115,16 @@ go run ./cmd/crawler check https://archive.org/details/movies   # one URL throug
 Every request the crawler makes, including sitemap, API and liveness requests, passes the clearnet gate, the opt-out registry, robots.txt for `VISIONBot`, and per-domain politeness (one request in flight, `Crawl-delay` or 1 s). Audio and video files are never downloaded. Set `VISION_REDIS_URL` so removals clear cached results immediately.
 
 Site owners can opt out at `/optout.html` on the server.
+
+### 5. Run the crawler continuously
+
+The crawler, the liveness verifier and the opt-out sweep run as containers that restart after crashes and reboots (with Docker Desktop set to start on login):
+
+```sh
+docker compose -f deploy/docker-compose.yml --profile crawler up -d --build
+docker compose -f deploy/docker-compose.yml logs -f crawler          # progress every 30 s
+docker compose -f deploy/docker-compose.yml --profile crawler run --rm --no-deps crawler stats
+docker compose -f deploy/docker-compose.yml --profile crawler stop crawler verifier sweeper
+```
+
+Seed commands work the same way inside the container, for example `... run --rm --no-deps crawler seed-peertube -limit 100`. Set `VISION_CRAWL_WORKERS` to change crawl concurrency (default 16). Logs are capped at 50 MB per service.
