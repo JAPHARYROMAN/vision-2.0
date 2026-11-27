@@ -3,6 +3,7 @@ package moments
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
 	"sort"
@@ -19,6 +20,12 @@ import (
 // QueryEmbedder embeds a search query; *embed.Client implements it.
 type QueryEmbedder interface {
 	Query(ctx context.Context, q string) ([]float32, error)
+}
+
+// Reranker scores candidate texts against a query, one score per text in
+// the order given (higher is more relevant); *rerank.Client implements it.
+type Reranker interface {
+	Scores(ctx context.Context, query string, texts []string) ([]float64, error)
 }
 
 // Highlight markers in snippets. Control characters cannot occur in cleaned
@@ -60,6 +67,10 @@ type SearchOptions struct {
 	// before ranking. A caption track's language also satisfies a language
 	// requirement.
 	Rules rules.Rules
+	// Reranker, when set, reorders the best fused candidates with a
+	// cross-encoder before deduplication (ADR 0007). If it fails, search
+	// falls back to the fused order.
+	Reranker Reranker
 }
 
 // DefaultMaxDistance suits multilingual-e5-base, whose distances are
@@ -69,9 +80,20 @@ const DefaultMaxDistance = 0.21
 
 const rrfK = 60
 
+// Candidate pools. Reranking widens both lists so that windows the
+// embedding ranks low (other-language speech) still reach the cross-encoder.
+const (
+	fusedPool  = 60  // per list, without a reranker
+	rerankPool = 150 // per list, with a reranker
+	// RerankTop is how many fused candidates the cross-encoder reads.
+	RerankTop = 100
+)
+
 type candidate struct {
 	id               string
 	lexRank, semRank int // 1-based; 0 = absent
+	reranked         bool
+	rerankScore      float64 // raw logit; valid when reranked
 	routeID, lang    string
 	startMs, endMs   int
 	text             string
@@ -99,7 +121,10 @@ func (s *Store) Search(ctx context.Context, q string, emb QueryEmbedder, o Searc
 	if region == "" {
 		region = "GLOBAL"
 	}
-	const pool = 60
+	pool := fusedPool
+	if o.Reranker != nil {
+		pool = rerankPool
+	}
 	cands := map[string]*candidate{}
 
 	// Lexical list.
@@ -137,7 +162,9 @@ func (s *Store) Search(ctx context.Context, q string, emb QueryEmbedder, o Searc
 		if err == nil {
 			semantic = true
 			// HNSW returns at most hnsw.ef_search rows (default 40); raise it
-			// for this query only, inside a transaction.
+			// for this query only, inside a transaction. 200 also covers the
+			// reranking pool: a larger ef_search doubled the reranking
+			// overhead without better results (ADR 0007).
 			tx, err := s.db.Begin(ctx)
 			if err != nil {
 				return nil, false, err
@@ -185,7 +212,7 @@ func (s *Store) Search(ctx context.Context, q string, emb QueryEmbedder, o Searc
 	for _, c := range cands {
 		list = append(list, c)
 	}
-	score := func(c *candidate) float64 {
+	rrf := func(c *candidate) float64 {
 		s := 0.0
 		if c.lexRank > 0 {
 			s += 1.0 / float64(rrfK+c.lexRank)
@@ -196,12 +223,21 @@ func (s *Store) Search(ctx context.Context, q string, emb QueryEmbedder, o Searc
 		return s
 	}
 	sort.Slice(list, func(i, j int) bool {
-		si, sj := score(list[i]), score(list[j])
+		si, sj := rrf(list[i]), rrf(list[j])
 		if si != sj {
 			return si > sj
 		}
 		return list[i].id < list[j].id
 	})
+	if o.Reranker != nil {
+		list = rerankList(ctx, o.Reranker, q, list)
+	}
+	score := func(c *candidate) float64 {
+		if c.reranked {
+			return 1 / (1 + math.Exp(-c.rerankScore)) // relevance in (0, 1)
+		}
+		return rrf(c)
+	}
 
 	// Overlapping windows of one video describe the same moment: keep the
 	// best, and at most PerRoute moments per video.
@@ -244,6 +280,31 @@ func (s *Store) Search(ctx context.Context, q string, emb QueryEmbedder, o Searc
 		}
 	}
 	return hits, semantic, nil
+}
+
+// rerankList reorders the first RerankTop fused candidates by cross-encoder
+// score; the rest keep their fused order after them. On error the list is
+// returned unchanged.
+func rerankList(ctx context.Context, r Reranker, q string, list []*candidate) []*candidate {
+	n := min(len(list), RerankTop)
+	if n == 0 {
+		return list
+	}
+	texts := make([]string, n)
+	for i, c := range list[:n] {
+		texts[i] = c.text
+	}
+	scores, err := r.Scores(ctx, q, texts)
+	if err != nil || len(scores) != n {
+		return list
+	}
+	top := make([]*candidate, n)
+	copy(top, list[:n])
+	for i, c := range top {
+		c.reranked, c.rerankScore = true, scores[i]
+	}
+	sort.SliceStable(top, func(i, j int) bool { return top[i].rerankScore > top[j].rerankScore })
+	return append(top, list[n:]...)
 }
 
 // hydrateAll adds work, route, exact timestamp and snippet to every picked

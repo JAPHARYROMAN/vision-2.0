@@ -46,6 +46,7 @@ import (
 	"vision/internal/netgate"
 	"vision/internal/optout"
 	"vision/internal/politeness"
+	"vision/internal/rerank"
 	"vision/internal/resolver"
 	"vision/internal/robots"
 	"vision/internal/timeline"
@@ -62,7 +63,7 @@ const usage = `usage: crawler <command> [flags]
   embeds [-batch 50] [-for 10m]   verify embeds in headless Chrome (Viewing Shell)
   embeds -audit 100               re-check a sample of playable embeds; report the pass rate
   moments [-batch 50] [-for 10m]  fetch captions and embed moment windows (VISION_EMBED_URL)
-  moments-eval [-file f.json]     score moment search on a hand-built test set
+  moments-eval [-file f.json]     score moment search on a hand-built test set (VISION_RERANK_URL adds a reranked run)
   moments-rewindow                rebuild moment windows from stored cues (after a window-size change)
   purge [-every 6h]               purge opted-out domains (repeating with -every)
   candidates [-every 24h]         score possible duplicate works for review (ADR 0009)
@@ -280,18 +281,27 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 		if err != nil {
 			return err
 		}
-		lexical, err := c.Moments.Evaluate(ctx, set, nil)
+		lexical, err := c.Moments.Evaluate(ctx, set, nil, nil)
 		if err != nil {
 			return err
 		}
 		fmt.Print(moments.FormatEval("text search only", lexical))
 		if u := os.Getenv("VISION_EMBED_URL"); u != "" {
-			hybrid, err := c.Moments.Evaluate(ctx, set, embed.New(u))
+			emb := embed.New(u)
+			hybrid, err := c.Moments.Evaluate(ctx, set, emb, nil)
 			if err != nil {
 				return err
 			}
 			fmt.Println()
 			fmt.Print(moments.FormatEval("hybrid (text + meaning)", hybrid))
+			if ru := os.Getenv("VISION_RERANK_URL"); ru != "" {
+				reranked, err := c.Moments.Evaluate(ctx, set, emb, rerank.New(ru))
+				if err != nil {
+					return err
+				}
+				fmt.Println()
+				fmt.Print(moments.FormatEval("hybrid + cross-encoder rerank", reranked))
+			}
 		}
 		return nil
 	case "embeds":

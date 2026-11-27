@@ -7,6 +7,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 )
 
 // EvalSet is a hand-built moment-search test set (docs/eval/moments.json).
@@ -49,13 +50,19 @@ type EvalResult struct {
 	At10     int
 	MRR      float64
 	Misses   []string
+	// Latency is the median and 90th-percentile search time ("all" only).
+	P50, P90 time.Duration
 }
 
 // Evaluate runs every query and scores where the target moment ranks.
-func (s *Store) Evaluate(ctx context.Context, set EvalSet, emb QueryEmbedder) ([]EvalResult, error) {
+// emb and rr may be nil.
+func (s *Store) Evaluate(ctx context.Context, set EvalSet, emb QueryEmbedder, rr Reranker) ([]EvalResult, error) {
 	by := map[string]*EvalResult{"all": {Category: "all"}}
+	var took []time.Duration
 	for _, q := range set.Queries {
-		hits, _, err := s.Search(ctx, q.Query, emb, SearchOptions{Region: set.Region, Limit: 10})
+		start := time.Now()
+		hits, _, err := s.Search(ctx, q.Query, emb, SearchOptions{Region: set.Region, Limit: 10, Reranker: rr})
+		took = append(took, time.Since(start))
 		if err != nil {
 			return nil, fmt.Errorf("eval %q: %w", q.Query, err)
 		}
@@ -89,6 +96,11 @@ func (s *Store) Evaluate(ctx context.Context, set EvalSet, emb QueryEmbedder) ([
 			}
 		}
 	}
+	if len(took) > 0 {
+		sort.Slice(took, func(i, j int) bool { return took[i] < took[j] })
+		by["all"].P50 = took[len(took)/2]
+		by["all"].P90 = took[min(len(took)-1, len(took)*9/10)]
+	}
 	out := make([]EvalResult, 0, len(by))
 	for _, r := range by {
 		if r.N > 0 {
@@ -112,6 +124,11 @@ func FormatEval(label string, rs []EvalResult) string {
 	for _, r := range rs {
 		pct := func(n int) string { return fmt.Sprintf("%5.0f%%", 100*float64(n)/float64(max(r.N, 1))) }
 		fmt.Fprintf(&b, "%-13s %3d %6s %6s %6s %6.2f\n", r.Category, r.N, pct(r.At1), pct(r.At5), pct(r.At10), r.MRR)
+	}
+	for _, r := range rs {
+		if r.P50 > 0 {
+			fmt.Fprintf(&b, "latency: median %d ms, p90 %d ms\n", r.P50.Milliseconds(), r.P90.Milliseconds())
+		}
 	}
 	for _, r := range rs {
 		for _, m := range r.Misses {

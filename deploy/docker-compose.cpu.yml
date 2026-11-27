@@ -6,3 +6,11 @@ services:
     image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
     command: ["--model-id", "intfloat/multilingual-e5-base", "--max-batch-tokens", "4096", "--tokenization-workers", "2", "--auto-truncate"]
     deploy: !reset {}
+  # The cross-encoder costs seconds per search on CPU and about 2.5 GB of
+  # memory, so it does not start with the crawler profile here; search works
+  # without it. Start it explicitly with --profile rerank-cpu to measure it.
+  reranker:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
+    profiles: !override ["rerank-cpu"]
+    command: ["--model-id", "BAAI/bge-reranker-v2-m3", "--max-batch-tokens", "4096", "--max-client-batch-size", "128", "--tokenization-workers", "2", "--auto-truncate"]
+    deploy: !reset {}

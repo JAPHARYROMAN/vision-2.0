@@ -52,6 +52,7 @@ import (
 	"vision/internal/moments"
 	"vision/internal/netgate"
 	"vision/internal/optout"
+	"vision/internal/rerank"
 	"vision/internal/resolver"
 	"vision/internal/timeline"
 	"vision/internal/tmdb"
@@ -190,6 +191,9 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		timelineEmb = client     // timelines cluster by meaning
 	} else {
 		log.Warn("VISION_EMBED_URL not set; moment search is text-only and timelines cluster by title words")
+	}
+	if u := env("VISION_RERANK_URL", ""); u != "" {
+		apiCfg.Reranker = rerank.New(u) // cross-encoder reranking of moment candidates
 	}
 	apiCfg.Timeline = timeline.New(pool, timelineEmb)
 	if err := configureAccounts(ctx, pool, &apiCfg, log); err != nil {
