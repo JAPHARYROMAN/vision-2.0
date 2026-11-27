@@ -1,0 +1,8 @@
+# CPU-only override for machines without an NVIDIA GPU:
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.cpu.yml --profile crawler up -d
+# Embeds about 26 windows a second with e5-base, using most of the CPU.
+services:
+  embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
+    command: ["--model-id", "intfloat/multilingual-e5-base", "--max-batch-tokens", "4096", "--tokenization-workers", "2", "--auto-truncate"]
+    deploy: !reset {}

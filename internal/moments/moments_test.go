@@ -3,6 +3,8 @@ package moments
 import (
 	"context"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -195,5 +197,57 @@ func TestWindowsSkipPunctuationOnly(t *testing.T) {
 	}
 	if len(got) == 0 {
 		t.Fatal("no windows")
+	}
+}
+
+// Concurrent workers never embed the same window twice.
+func TestEmbedPendingConcurrentWorkersDoNotOverlap(t *testing.T) {
+	s, ing, pool := setup(t)
+	ctx := context.Background()
+	r, _ := ing.Upsert(ctx, ingest.Candidate{PageURL: "https://" + dom + "/videos/watch/par", Title: "Parallel", Via: ingest.ViaPeerTube})
+	var cues []captions.Cue
+	for i := 0; i < 40; i++ {
+		cues = append(cues, captions.Cue{StartMs: i * 20000, EndMs: i*20000 + 2000, Text: "line"})
+	}
+	if _, _, err := s.SaveTrack(ctx, r.RouteID, Track{Kind: "VTT_CAPTION", Lang: "en", Cues: cues}); err != nil {
+		t.Fatal(err)
+	}
+	var before int
+	pool.QueryRow(ctx, `SELECT count(*) FROM moment_windows WHERE embedding IS NULL`).Scan(&before)
+	embed := func(_ context.Context, texts []string) ([][]float32, error) {
+		time.Sleep(20 * time.Millisecond) // hold the claim while the others try
+		out := make([][]float32, len(texts))
+		for i := range texts {
+			out[i] = make([]float32, 768)
+			out[i][0] = 1
+		}
+		return out, nil
+	}
+	var claimed atomic.Int64
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				n, err := s.EmbedPending(ctx, 5, embed)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if n == 0 {
+					return
+				}
+				claimed.Add(int64(n))
+			}
+		}()
+	}
+	wg.Wait()
+	var left int
+	pool.QueryRow(ctx, `SELECT count(*) FROM moment_windows WHERE embedding IS NULL`).Scan(&left)
+	// Every claimed window was embedded exactly once: claims add up to the
+	// windows that went from unembedded to embedded.
+	if left != 0 || claimed.Load() != int64(before) {
+		t.Fatalf("claimed %d, %d were pending, %d left", claimed.Load(), before, left)
 	}
 }

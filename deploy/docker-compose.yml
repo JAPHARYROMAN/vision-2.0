@@ -142,14 +142,24 @@ services:
   # Local multilingual sentence embeddings for moment search (ADR 0007).
   # No per-request cost; the model is downloaded once into the volume.
   embeddings:
-    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
+    # CUDA build for compute capability 8.9 (RTX 40-series, e.g. the dev
+    # machine's RTX 4060). On a machine without an NVIDIA GPU, add
+    # -f deploy/docker-compose.cpu.yml to use the CPU build instead.
+    image: ghcr.io/huggingface/text-embeddings-inference:89-1.8
     profiles: ["crawler"]
     restart: unless-stopped
     logging: *logging
-    # Small batches and few workers keep memory near 2.4 GB for e5-base; this
-    # Docker VM is shared with other projects, so the service must not starve them.
-    command: ["--model-id", "intfloat/multilingual-e5-base", "--max-batch-tokens", "4096", "--tokenization-workers", "2", "--auto-truncate"]
+    # Few tokenization workers keep host memory small; this Docker VM is
+    # shared with other projects, so the service must not starve them.
+    command: ["--model-id", "intfloat/multilingual-e5-base", "--max-batch-tokens", "16384", "--tokenization-workers", "2", "--auto-truncate"]
     mem_limit: 3g
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     ports:
       - "127.0.0.1:${VISION_EMBED_PORT:-58080}:80"
     volumes:

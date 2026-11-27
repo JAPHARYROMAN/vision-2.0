@@ -56,6 +56,8 @@ The Phase 4 exit criterion, a spoken-phrase query finding the right moment, is m
 
 **Costs.** The embeddings service now needs about 2.5 GB (limit 3 GB) and embeds about 26 windows a second on CPU; re-embedding the 242,518 windows takes about 2.5 hours in the background. Postgres needs `shm_size: 1g`, because parallel HNSW builds overflow Docker's default 64 MB `/dev/shm`. Result hydration is now three batched queries per search instead of three per hit: median latency fell from 109 ms to 87 ms, p90 from 417 ms to 183 ms, with identical results on all 46 test queries.
 
+**GPU, 27 November 2026.** Caption fetching produces new windows at about 145 a second, faster than CPU embedding (26 a second) can keep up with. The embeddings service now runs the CUDA build of Text Embeddings Inference on the development machine's RTX 4060 (`deploy/docker-compose.yml`; `deploy/docker-compose.cpu.yml` restores the CPU build where there is no NVIDIA GPU). Its vectors match the CPU build's (cosine similarity 0.99999 or higher on a reference set), so existing vectors stay valid. With the GPU, the database's HNSW inserts became the bottleneck, so the worker now runs four embedding loops, each claiming its own batch with `FOR UPDATE SKIP LOCKED`. Measured: about 307 windows a second, with the GPU at about 17% and Postgres at about 370% CPU; the embeddings container dropped from about 1,800% CPU to under 1%.
+
 ## Consequences and next steps
 
 - A multilingual cross-encoder reranker over the top 50 candidates would likely help cross-language queries most, but costs seconds per query on CPU; worth measuring once there is a GPU or a smaller reranker.

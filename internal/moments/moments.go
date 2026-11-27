@@ -247,6 +247,54 @@ func (s *Store) Unembedded(ctx context.Context, limit int) ([]PendingWindow, err
 	return out, rows.Err()
 }
 
+// EmbedPending claims up to limit windows without a vector, embeds them with
+// embed, and stores the vectors, all in one transaction. Rows are claimed
+// with FOR UPDATE SKIP LOCKED, so several workers can run at once without
+// embedding the same window twice; writing the vectors (HNSW index inserts)
+// is the slow part, and it parallelises across connections.
+func (s *Store) EmbedPending(ctx context.Context, limit int, embed func(context.Context, []string) ([][]float32, error)) (int, error) {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	rows, err := tx.Query(ctx, `
+		SELECT id::text, text FROM moment_windows WHERE embedding IS NULL
+		ORDER BY created_at LIMIT $1 FOR UPDATE SKIP LOCKED`, limit)
+	if err != nil {
+		return 0, err
+	}
+	var ids, texts []string
+	for rows.Next() {
+		var id, text string
+		if err := rows.Scan(&id, &text); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids, texts = append(ids, id), append(texts, text)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	vecs, err := embed(ctx, texts)
+	if err != nil {
+		return 0, err
+	}
+	if len(vecs) != len(ids) {
+		return 0, fmt.Errorf("moments: %d vectors for %d windows", len(vecs), len(ids))
+	}
+	wctx := context.WithoutCancel(ctx) // finish a batch already embedded
+	batch := &pgx.Batch{}
+	for i, id := range ids {
+		batch.Queue(`UPDATE moment_windows SET embedding = $2::halfvec WHERE id = $1`, id, VectorLiteral(vecs[i]))
+	}
+	if err := tx.SendBatch(wctx, batch).Close(); err != nil {
+		return 0, err
+	}
+	return len(ids), tx.Commit(wctx)
+}
+
 // SetEmbeddings stores vectors for windows (same order as ids).
 func (s *Store) SetEmbeddings(ctx context.Context, ids []string, vecs [][]float32) error {
 	if len(ids) != len(vecs) {
