@@ -335,3 +335,108 @@ func firstNonEmpty(ss ...string) string {
 	}
 	return ""
 }
+
+// ---------- captions ----------
+
+// CaptionRef is a caption file offered by a source's API.
+type CaptionRef struct {
+	URL  string
+	Lang string
+	Auto bool // machine transcription
+}
+
+var peertubeVideoRE = regexp.MustCompile(`^(https://[^/]+)/(?:videos/watch|w)/([\w-]{8,36})(?:[/?#]|$)`)
+
+// PeerTubeVideoID splits a PeerTube watch URL into instance origin and video id.
+func PeerTubeVideoID(pageURL string) (instance, id string, ok bool) {
+	m := peertubeVideoRE.FindStringSubmatch(pageURL)
+	if m == nil {
+		return "", "", false
+	}
+	return m[1], m[2], true
+}
+
+// PeerTubeCaptionsURL is the API path checked against robots.txt.
+func PeerTubeCaptionsURL(instance, id string) string {
+	return strings.TrimSuffix(instance, "/") + "/api/v1/videos/" + url.PathEscape(id) + "/captions"
+}
+
+// PeerTubeCaptions lists a video's caption files.
+func PeerTubeCaptions(ctx context.Context, client *http.Client, instance, id string) ([]CaptionRef, error) {
+	var resp struct {
+		Data []struct {
+			Language struct {
+				ID string `json:"id"`
+			} `json:"language"`
+			Auto        bool   `json:"automaticallyGenerated"`
+			CaptionPath string `json:"captionPath"`
+			FileURL     string `json:"fileUrl"`
+		} `json:"data"`
+	}
+	if err := getJSON(ctx, client, PeerTubeCaptionsURL(instance, id), &resp); err != nil {
+		return nil, err
+	}
+	base := strings.TrimSuffix(instance, "/")
+	var out []CaptionRef
+	for _, d := range resp.Data {
+		u := d.FileURL
+		if u == "" && strings.HasPrefix(d.CaptionPath, "/") {
+			u = base + d.CaptionPath
+		}
+		if !strings.HasPrefix(u, "https://") {
+			continue
+		}
+		out = append(out, CaptionRef{URL: u, Lang: strings.ToLower(d.Language.ID), Auto: d.Auto})
+	}
+	return out, nil
+}
+
+var archiveDetailsRE = regexp.MustCompile(`^https://archive\.org/details/([A-Za-z0-9._-]{1,100})`)
+
+// ArchiveIdentifier extracts the item identifier from a details URL.
+func ArchiveIdentifier(pageURL string) (string, bool) {
+	m := archiveDetailsRE.FindStringSubmatch(pageURL)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+// ArchiveMetadataURL is the API path checked against robots.txt.
+func ArchiveMetadataURL(base, id string) string {
+	return strings.TrimSuffix(base, "/") + "/metadata/" + url.PathEscape(id)
+}
+
+// ArchiveCaptions lists an item's subtitle files (.srt, .vtt). Files named
+// "*.asr.*" are the Archive's automatic transcriptions.
+func ArchiveCaptions(ctx context.Context, client *http.Client, base, id string) ([]CaptionRef, error) {
+	var resp struct {
+		Files []struct {
+			Name string `json:"name"`
+		} `json:"files"`
+		Metadata struct {
+			Language any `json:"language"`
+		} `json:"metadata"`
+	}
+	if err := getJSON(ctx, client, ArchiveMetadataURL(base, id), &resp); err != nil {
+		return nil, err
+	}
+	lang := archiveLanguage(text(resp.Metadata.Language))
+	var out []CaptionRef
+	for _, f := range resp.Files {
+		n := strings.ToLower(f.Name)
+		if !strings.HasSuffix(n, ".srt") && !strings.HasSuffix(n, ".vtt") {
+			continue
+		}
+		escaped := make([]string, 0, 4)
+		for _, seg := range strings.Split(f.Name, "/") {
+			escaped = append(escaped, url.PathEscape(seg))
+		}
+		out = append(out, CaptionRef{
+			URL:  strings.TrimSuffix(base, "/") + "/download/" + url.PathEscape(id) + "/" + strings.Join(escaped, "/"),
+			Lang: lang,
+			Auto: strings.Contains(n, ".asr."),
+		})
+	}
+	return out, nil
+}

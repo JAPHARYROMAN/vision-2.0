@@ -8,6 +8,7 @@
 //	crawler crawl [-workers 8] [-for 0]       crawl the frontier (until stopped, or for a duration)
 //	crawler verify [-batch 200] [-for 0]      re-check routes that are due (liveness)
 //	crawler embeds [-batch 50] [-for 0]       verify embeds in headless Chrome (VISION_CHROME_PATH)
+//	crawler moments [-batch 50] [-for 0]      fetch captions, embed moment windows (VISION_EMBED_URL)
 //	crawler purge [-every 6h]                 purge opted-out and blocked domains (repeat with -every)
 //	crawler stats                             frontier and index counts
 //
@@ -36,9 +37,11 @@ import (
 	"vision/internal/crawler"
 	"vision/internal/domainpolicy"
 	"vision/internal/egress"
+	"vision/internal/embed"
 	"vision/internal/embedcheck"
 	"vision/internal/frontier"
 	"vision/internal/ingest"
+	"vision/internal/moments"
 	"vision/internal/netgate"
 	"vision/internal/optout"
 	"vision/internal/politeness"
@@ -56,6 +59,8 @@ const usage = `usage: crawler <command> [flags]
   verify [-batch 200] [-for 10m]  re-check due routes
   embeds [-batch 50] [-for 10m]   verify embeds in headless Chrome (Viewing Shell)
   embeds -audit 100               re-check a sample of playable embeds; report the pass rate
+  moments [-batch 50] [-for 10m]  fetch captions and embed moment windows (VISION_EMBED_URL)
+  moments-eval [-file f.json]     score moment search on a hand-built test set
   purge [-every 6h]               purge opted-out domains (repeating with -every)
   stats                           show counts`
 
@@ -147,6 +152,7 @@ func setup(ctx context.Context, log *slog.Logger, workers int) (*env, error) {
 		Policies:   policies,
 		Frontier:   fr,
 		Ingest:     ing,
+		Moments:    moments.NewStore(pool),
 		Limiter:    politeness.New(),
 		Invalidate: invalidate,
 		Log:        log,
@@ -168,6 +174,7 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 	batch := fs.Int("batch", 200, "routes per verification batch")
 	dur := fs.Duration("for", 0, "stop after this long (0 = until interrupted)")
 	every := fs.Duration("every", 0, "purge: repeat the sweep at this interval (0 = run once)")
+	evalFile := fs.String("file", "docs/eval/moments.json", "moments-eval: the test set")
 	audit := fs.Int("audit", 0, "embeds: re-check a random sample of this many playable embeds, report the pass rate, and exit")
 	fs.Parse(args)
 
@@ -224,6 +231,40 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 		err := c.RunVerifier(ctx, *batch)
 		stopStats()
 		return err
+	case "moments":
+		var emb crawler.Embedder
+		if u := os.Getenv("VISION_EMBED_URL"); u != "" {
+			client := embed.New(u)
+			if !client.Healthy(ctx) {
+				log.Warn("embedding service not answering yet; it will be retried", "url", u)
+			}
+			emb = client
+		} else {
+			log.Warn("VISION_EMBED_URL not set: fetching captions only; semantic moment search needs embeddings")
+		}
+		stopStats := reportStats(ctx, log, c)
+		err := c.RunMoments(ctx, emb, *batch)
+		stopStats()
+		return err
+	case "moments-eval":
+		set, err := moments.LoadEvalSet(*evalFile)
+		if err != nil {
+			return err
+		}
+		lexical, err := c.Moments.Evaluate(ctx, set, nil)
+		if err != nil {
+			return err
+		}
+		fmt.Print(moments.FormatEval("text search only", lexical))
+		if u := os.Getenv("VISION_EMBED_URL"); u != "" {
+			hybrid, err := c.Moments.Evaluate(ctx, set, embed.New(u))
+			if err != nil {
+				return err
+			}
+			fmt.Println()
+			fmt.Print(moments.FormatEval("hybrid (text + meaning)", hybrid))
+		}
+		return nil
 	case "embeds":
 		proxy, err := egress.Start(c.Gate, egress.Options{})
 		if err != nil {
@@ -281,6 +322,20 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 		if err := printStats(ctx, e.pool, c.Frontier, os.Stdout); err != nil {
 			return err
 		}
+		ms, err := c.Moments.Stats(ctx)
+		if err != nil {
+			return err
+		}
+		mkeys := make([]string, 0, len(ms))
+		for k := range ms {
+			mkeys = append(mkeys, k)
+		}
+		sort.Strings(mkeys)
+		fmt.Fprint(os.Stdout, "moments   ")
+		for _, k := range mkeys {
+			fmt.Fprintf(os.Stdout, " %s=%d", k, ms[k])
+		}
+		fmt.Fprintln(os.Stdout)
 		es, err := c.Ingest.EmbedStats(ctx)
 		if err != nil {
 			return err

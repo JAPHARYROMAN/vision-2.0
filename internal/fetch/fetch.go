@@ -24,6 +24,22 @@ type Request struct {
 	LastModified string // sent as If-Modified-Since
 	MaxBytes     int64
 	Accept       string
+	// AllowManifest permits HLS (.m3u8) and DASH (.mpd) manifests, which are
+	// text, so subtitle tracks can be found. Audio and video stay refused.
+	AllowManifest bool
+}
+
+func isManifestURL(u string) bool {
+	l := strings.ToLower(u)
+	if i := strings.IndexAny(l, "?#"); i >= 0 {
+		l = l[:i]
+	}
+	return strings.HasSuffix(l, ".m3u8") || strings.HasSuffix(l, ".mpd")
+}
+
+func isManifestType(ct string) bool {
+	return ct == "application/vnd.apple.mpegurl" || ct == "application/x-mpegurl" || ct == "audio/mpegurl" ||
+		ct == "audio/x-mpegurl" || ct == "application/dash+xml"
 }
 
 // Response is a completed fetch.
@@ -40,7 +56,7 @@ type Response struct {
 
 // Do fetches req.URL with client, which must be a netgate client.
 func Do(ctx context.Context, client *http.Client, req Request) (Response, error) {
-	if extract.IsMediaURL(req.URL) {
+	if extract.IsMediaURL(req.URL) && !(req.AllowManifest && isManifestURL(req.URL)) {
 		return Response{}, ErrMedia
 	}
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, req.URL, nil)
@@ -75,12 +91,12 @@ func Do(ctx context.Context, client *http.Client, req Request) (Response, error)
 	if mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err == nil {
 		out.ContentType = strings.ToLower(mt)
 	}
-	if strings.HasPrefix(out.ContentType, "video/") || strings.HasPrefix(out.ContentType, "audio/") ||
-		out.ContentType == "application/vnd.apple.mpegurl" || out.ContentType == "application/x-mpegurl" ||
-		out.ContentType == "application/dash+xml" {
+	manifest := isManifestType(out.ContentType)
+	if (strings.HasPrefix(out.ContentType, "video/") || strings.HasPrefix(out.ContentType, "audio/") || manifest) &&
+		!(req.AllowManifest && manifest) {
 		return out, ErrMedia
 	}
-	if extract.IsMediaURL(out.FinalURL) {
+	if extract.IsMediaURL(out.FinalURL) && !(req.AllowManifest && isManifestURL(out.FinalURL)) {
 		return out, ErrMedia // a redirect landed on a media file
 	}
 	if resp.StatusCode == http.StatusNotModified {

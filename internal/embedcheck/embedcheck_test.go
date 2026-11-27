@@ -152,6 +152,21 @@ root.innerHTML = '<video width="640" height="360"></video><p>This item is no lon
 		fmt.Fprintf(w, `<html><body><video width="640" height="360"></video><img src="%s/steal"></body></html>`, secret.URL)
 	})
 	mux.HandleFunc("/v.mp4", func(w http.ResponseWriter, r *http.Request) { mediaHits.Add(1) })
+	mux.HandleFunc("/tracks", func(w http.ResponseWriter, r *http.Request) {
+		// A player that loads its captions with JavaScript (BUILD-PLAN A4). A
+		// declarative <track> is not fetched here: Chrome waits for media
+		// metadata, and verification blocks media.
+		fmt.Fprint(w, `<html><body><video controls width="640" height="360" src="/v.mp4"></video>
+<script>fetch('/subs/en.vtt').then(r => r.text());</script></body></html>`)
+	})
+	mux.HandleFunc("/subs/en.vtt", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/vtt")
+		fmt.Fprint(w, `WEBVTT
+
+00:00:01.000 --> 00:00:02.000
+hello
+`)
+	})
 	srv := httptest.NewTLSServer(mux)
 	defer srv.Close()
 
@@ -190,6 +205,10 @@ root.innerHTML = '<video width="640" height="360"></video><p>This item is no lon
 			t.Errorf("%s: %s, want %s", path, got, want)
 		}
 	}
+	res, captured := b.CheckDetailed(ctx, base+"/tracks")
+	if res != OK || len(captured) != 1 || !strings.HasSuffix(captured[0], "/subs/en.vtt") {
+		t.Errorf("caption capture: result=%s captured=%v", res, captured)
+	}
 	if mediaHits.Load() != 0 {
 		t.Errorf("the media file was requested %d times; media must be aborted in the browser", mediaHits.Load())
 	}
@@ -207,5 +226,22 @@ root.innerHTML = '<video width="640" height="360"></video><p>This item is no lon
 
 	if _, err := NewBrowser(ctx, BrowserOptions{ExecPath: chrome}); err != ErrNoProxy {
 		t.Fatalf("starting without a proxy must fail: %v", err)
+	}
+}
+
+func TestIsCaptionRequest(t *testing.T) {
+	for _, c := range []struct {
+		typ, url string
+		want     bool
+	}{
+		{"TextTrack", "https://a.example/x", true},
+		{"XHR", "https://a.example/subs/en.vtt?token=1", true},
+		{"Fetch", "https://a.example/s.SRT", true},
+		{"Script", "https://a.example/app.js", false},
+		{"TextTrack", "http://a.example/en.vtt", false}, // HTTPS only
+	} {
+		if got := IsCaptionRequest(c.typ, c.url); got != c.want {
+			t.Errorf("IsCaptionRequest(%s, %s) = %v", c.typ, c.url, got)
+		}
 	}
 }

@@ -75,3 +75,28 @@ func TestEmbedCheckLifecycle(t *testing.T) {
 		t.Fatalf("stats = %v err = %v", st, err)
 	}
 }
+
+func TestAddCaptionTracks(t *testing.T) {
+	s, pool := testStore(t)
+	ctx := context.Background()
+	r, _ := s.Upsert(ctx, Candidate{PageURL: "https://" + testDomain + "/cap/1", Title: "C"})
+	pool.Exec(ctx, `UPDATE availability_routes SET captions_checked_at = NOW() WHERE id = $1`, r.RouteID)
+
+	n, err := s.AddCaptionTracks(ctx, r.RouteID, []string{"https://x.example/a.vtt", "https://x.example/a.vtt", "https://x.example/b.vtt"})
+	if err != nil || n != 2 {
+		t.Fatalf("added %d err=%v", n, err)
+	}
+	var checked *time.Time
+	pool.QueryRow(ctx, `SELECT captions_checked_at FROM availability_routes WHERE id = $1`, r.RouteID).Scan(&checked)
+	if checked != nil {
+		t.Fatal("new tracks must make the route due for caption fetching")
+	}
+	pool.Exec(ctx, `UPDATE availability_routes SET captions_checked_at = NOW() WHERE id = $1`, r.RouteID)
+	if n, _ := s.AddCaptionTracks(ctx, r.RouteID, []string{"https://x.example/b.vtt"}); n != 0 {
+		t.Fatalf("known track added again: %d", n)
+	}
+	pool.QueryRow(ctx, `SELECT captions_checked_at FROM availability_routes WHERE id = $1`, r.RouteID).Scan(&checked)
+	if checked == nil {
+		t.Fatal("nothing new: the route must not be re-queued")
+	}
+}

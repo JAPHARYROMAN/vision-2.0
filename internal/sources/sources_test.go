@@ -146,3 +146,59 @@ func TestArchiveKeyIgnoresFields(t *testing.T) {
 		t.Fatal("the key must depend on the query only")
 	}
 }
+
+func TestPeerTubeCaptions(t *testing.T) {
+	var base string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/videos/s3WH3wgB9qJu7tK94uqNWd/captions" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		fmt.Fprintf(w, `{"total":3,"data":[
+		  {"language":{"id":"fr"},"automaticallyGenerated":true,"captionPath":"/lazy-static/video-captions/a-fr.vtt","fileUrl":"https://cdn.example/a-fr.vtt"},
+		  {"language":{"id":"EN"},"captionPath":"/lazy-static/video-captions/a-en.vtt"},
+		  {"language":{"id":"de"},"captionPath":"relative/bad.vtt"}]}`)
+	}))
+	defer srv.Close()
+	base = srv.URL
+
+	inst, id, ok := PeerTubeVideoID("https://tube.example/w/s3WH3wgB9qJu7tK94uqNWd")
+	if !ok || inst != "https://tube.example" || id != "s3WH3wgB9qJu7tK94uqNWd" {
+		t.Fatalf("id = %s %s %v", inst, id, ok)
+	}
+	if _, _, ok := PeerTubeVideoID("https://tube.example/about"); ok {
+		t.Fatal("non-video URL accepted")
+	}
+	// The test server is plain HTTP, so captionPath entries resolve to
+	// non-HTTPS URLs and are dropped; only the absolute https fileUrl survives.
+	refs, err := PeerTubeCaptions(context.Background(), srv.Client(), base, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0].URL != "https://cdn.example/a-fr.vtt" || refs[0].Lang != "fr" || !refs[0].Auto {
+		t.Fatalf("refs = %+v", refs)
+	}
+}
+
+func TestArchiveCaptions(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/metadata/AfricaScreams" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		fmt.Fprint(w, `{"metadata":{"language":"eng"},"files":[
+		  {"name":"Africa_Screams.asr.srt"},{"name":"Africa Screams.mp4"},{"name":"subs/en sub.VTT"}]}`)
+	}))
+	defer srv.Close()
+	if id, ok := ArchiveIdentifier("https://archive.org/details/AfricaScreams"); !ok || id != "AfricaScreams" {
+		t.Fatalf("id = %s", id)
+	}
+	refs, err := ArchiveCaptions(context.Background(), srv.Client(), srv.URL, "AfricaScreams")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 2 || refs[0].URL != srv.URL+"/download/AfricaScreams/Africa_Screams.asr.srt" || !refs[0].Auto || refs[0].Lang != "en" {
+		t.Fatalf("refs = %+v", refs)
+	}
+	if refs[1].URL != srv.URL+"/download/AfricaScreams/subs/en%20sub.VTT" || refs[1].Auto {
+		t.Fatalf("escaped path = %+v", refs[1])
+	}
+}

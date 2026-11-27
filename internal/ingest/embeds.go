@@ -116,3 +116,32 @@ func (s *Store) InlineSample(ctx context.Context, limit int) ([]EmbedRoute, erro
 	}
 	return out, rows.Err()
 }
+
+// AddCaptionTracks merges caption URLs discovered at run time (for example by
+// the embed checker's browser) into a route's caption_tracks, and makes the
+// route due for caption fetching when anything new was added.
+func (s *Store) AddCaptionTracks(ctx context.Context, routeID string, urls []string) (int, error) {
+	if len(urls) == 0 {
+		return 0, nil
+	}
+	var added int
+	err := s.db.QueryRow(ctx, `
+		WITH incoming AS (
+			SELECT DISTINCT u FROM unnest($2::text[]) AS u
+		), current AS (
+			SELECT caption_tracks FROM availability_routes WHERE id = $1
+		), fresh AS (
+			SELECT jsonb_agg(jsonb_build_object('url', u, 'lang', '', 'kind', 'captions')) AS items, count(*) AS n
+			FROM incoming, current
+			WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(current.caption_tracks) e WHERE e->>'url' = u)
+		)
+		UPDATE availability_routes r
+		SET caption_tracks = r.caption_tracks || COALESCE(fresh.items, '[]'::jsonb),
+		    captions_checked_at = CASE WHEN fresh.n > 0 THEN NULL ELSE r.captions_checked_at END
+		FROM fresh WHERE r.id = $1
+		RETURNING fresh.n`, routeID, urls).Scan(&added)
+	if err != nil {
+		return 0, fmt.Errorf("ingest: add caption tracks: %w", err)
+	}
+	return added, nil
+}

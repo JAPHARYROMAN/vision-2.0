@@ -4,7 +4,7 @@
 #   Migrate:                      docker compose -f deploy/docker-compose.yml run --rm migrate
 #   Run the crawler continuously: docker compose -f deploy/docker-compose.yml --profile crawler up -d --build
 #   Watch it:                     docker compose -f deploy/docker-compose.yml logs -f crawler
-#   Stop it:                      docker compose -f deploy/docker-compose.yml --profile crawler stop crawler verifier sweeper embedcheck
+#   Stop it:                      docker compose -f deploy/docker-compose.yml --profile crawler stop crawler verifier sweeper embedcheck moments embeddings
 #
 # Everything restarts automatically after a crash or reboot (with Docker
 # Desktop set to start on login) until stopped explicitly.
@@ -108,5 +108,35 @@ services:
       VISION_REDIS_URL: redis://redis:6379/0
       VISION_CHROME_NO_SANDBOX: "1"
 
+  # Fetches captions and embeds moment windows for moment search (ADR 0007).
+  moments:
+    <<: *vision
+    command: ["moments", "-workers", "8", "-batch", "60"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      embeddings:
+        condition: service_started
+    environment:
+      VISION_DATABASE_URL: postgres://vision:vision-dev-only@postgres:5432/vision?sslmode=disable
+      VISION_REDIS_URL: redis://redis:6379/0
+      VISION_EMBED_URL: http://embeddings:80
+
+  # Local multilingual sentence embeddings for moment search (ADR 0007).
+  # No per-request cost; the model is downloaded once into the volume.
+  embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
+    profiles: ["crawler"]
+    restart: unless-stopped
+    logging: *logging
+    command: ["--model-id", "intfloat/multilingual-e5-small", "--max-batch-tokens", "16384", "--auto-truncate"]
+    ports:
+      - "127.0.0.1:${VISION_EMBED_PORT:-58080}:80"
+    volumes:
+      - embedmodels:/data
+
 volumes:
   pgdata:
+  embedmodels:

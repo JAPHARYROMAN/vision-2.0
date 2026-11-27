@@ -14,6 +14,7 @@ import (
 	"testing/fstest"
 
 	"vision/internal/catalog"
+	"vision/internal/moments"
 	"vision/internal/optout"
 	"vision/internal/resolver"
 )
@@ -311,5 +312,36 @@ func TestWebVideoThumbnailBecomesPosterURL(t *testing.T) {
 	}
 	if d := toDTO(catalog.Work{ThumbnailURL: "http://insecure.example/t.jpg"}); d.PosterURL != "" {
 		t.Fatal("non-HTTPS thumbnails must not be used")
+	}
+}
+
+type fakeMoments struct {
+	gotRegion string
+	gotEmb    bool
+}
+
+func (f *fakeMoments) Search(_ context.Context, q string, emb moments.QueryEmbedder, o moments.SearchOptions) ([]moments.Hit, bool, error) {
+	f.gotRegion, f.gotEmb = o.Region, emb != nil
+	if q == "nothing" {
+		return nil, false, nil
+	}
+	return []moments.Hit{{Title: "Plant <biology>", StartMs: 95000, Snippet: "photosynthesis turns", MatchedBy: "text"}}, false, nil
+}
+
+func TestMomentsEndpoint(t *testing.T) {
+	fm := &fakeMoments{}
+	s := New(&fakeWorks{}, &fakeResolver{}, Config{DefaultRegion: "TZ", Moments: fm}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	rec := do(t, s, "GET", "/api/v1/moments?q=photosynthesis", nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"startMs":95000`) || fm.gotRegion != "TZ" || fm.gotEmb {
+		t.Fatalf("status %d body %s region %s", rec.Code, rec.Body, fm.gotRegion)
+	}
+	if strings.Contains(rec.Body.String(), "<biology>") {
+		t.Fatal("titles must be JSON-escaped")
+	}
+	if rec := do(t, s, "GET", "/api/v1/moments?q=nothing", nil); !strings.Contains(rec.Body.String(), `"results":[]`) {
+		t.Fatalf("empty results must be [] not null: %s", rec.Body)
+	}
+	if do(t, s, "GET", "/api/v1/moments?q=", nil).Code != 400 || do(t, s, "GET", "/api/v1/moments?q=x&region=USA", nil).Code != 400 {
+		t.Fatal("bad input must be 400")
 	}
 }

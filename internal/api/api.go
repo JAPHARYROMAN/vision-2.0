@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"vision/internal/catalog"
+	"vision/internal/moments"
 	"vision/internal/optout"
 	"vision/internal/resolver"
 	"vision/internal/tmdb"
@@ -45,11 +46,19 @@ type OptOut interface {
 	Verify(ctx context.Context, domain string) (optout.Outcome, error)
 }
 
+// Moments is moment search (Phase 4).
+type Moments interface {
+	Search(ctx context.Context, q string, emb moments.QueryEmbedder, o moments.SearchOptions) ([]moments.Hit, bool, error)
+}
+
 // Config configures the server.
 type Config struct {
 	DefaultRegion string // used when a request has no region; default "US"
 	Static        fs.FS  // web app files; nil disables the UI
 	OptOut        OptOut // nil disables the opt-out endpoints
+	Moments       Moments
+	// Embedder embeds queries for semantic moment search; nil means lexical only.
+	Embedder moments.QueryEmbedder
 }
 
 // Server is the HTTP handler.
@@ -78,6 +87,9 @@ func New(works Works, res Resolver, cfg Config, log *slog.Logger) *Server {
 	s.mux.HandleFunc("GET /api/v1/search", s.search)
 	s.mux.HandleFunc("GET /api/v1/works/{id}", s.work)
 	s.mux.HandleFunc("GET /api/v1/resolve/{id}", s.resolve)
+	if cfg.Moments != nil {
+		s.mux.HandleFunc("GET /api/v1/moments", s.moments)
+	}
 	if cfg.OptOut != nil {
 		s.limiter = newRateLimiter(10, time.Minute)
 		s.mux.HandleFunc("POST /api/v1/optout", s.optOutRequest)
@@ -143,6 +155,33 @@ func toDTO(w catalog.Work) workDTO {
 		d.PosterURL = w.ThumbnailURL
 	}
 	return d
+}
+
+// ---------- moment search ----------
+
+func (s *Server) moments(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeError(w, http.StatusBadRequest, "missing q")
+		return
+	}
+	region, ok := s.region(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "region must be an ISO 3166-1 alpha-2 code, such as US or TZ")
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	hits, semantic, err := s.cfg.Moments.Search(ctx, q, s.cfg.Embedder, moments.SearchOptions{Region: region, Limit: limit})
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	if hits == nil {
+		hits = []moments.Hit{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": hits, "semantic": semantic})
 }
 
 // ---------- opt-out registry ----------

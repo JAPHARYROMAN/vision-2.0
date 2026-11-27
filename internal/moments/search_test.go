@@ -1,0 +1,163 @@
+package moments
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"vision/internal/captions"
+	"vision/internal/ingest"
+)
+
+func TestDeepLink(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://www.youtube.com/watch?v=abc":           "https://www.youtube.com/watch?t=95s&v=abc",
+		"https://vimeo.com/76979871":                    "https://vimeo.com/76979871#t=95s",
+		"https://tube.example/w/s3WH3wgB9qJu7tK94uqNWd": "https://tube.example/w/s3WH3wgB9qJu7tK94uqNWd?start=95",
+		"https://archive.org/details/AfricaScreams":     "https://archive.org/details/AfricaScreams#start/95",
+		"https://unknown.example/video/1":               "https://unknown.example/video/1",
+	} {
+		if got := DeepLink(in, 95); got != want {
+			t.Errorf("DeepLink(%s) = %s, want %s", in, got, want)
+		}
+	}
+	if DeepLink("https://tube.example/w/x12345678", 0) != "https://tube.example/w/x12345678" {
+		t.Error("start 0 must not add a parameter")
+	}
+}
+
+// fakeQuery returns a fixed vector.
+type fakeQuery []float32
+
+func (f fakeQuery) Query(context.Context, string) ([]float32, error) { return f, nil }
+
+func unit(i int) []float32 {
+	v := make([]float32, 384)
+	v[i] = 1
+	return v
+}
+
+func TestHybridSearch(t *testing.T) {
+	s, ing, pool := setup(t)
+	ctx := context.Background()
+
+	bio, _ := ing.Upsert(ctx, ingest.Candidate{PageURL: "https://" + dom + "/videos/watch/bio", Title: "Plant biology", Via: ingest.ViaPeerTube})
+	fr, _ := ing.Upsert(ctx, ingest.Candidate{PageURL: "https://" + dom + "/videos/watch/fr", Title: "Cours de biologie", Via: ingest.ViaPeerTube,
+		Regions: []string{"FR"}})
+	if _, _, err := s.SaveTrack(ctx, bio.RouteID, Track{Kind: "VTT_CAPTION", Lang: "en", Cues: []captions.Cue{
+		{StartMs: 5000, EndMs: 8000, Text: "Welcome to the course."},
+		{StartMs: 95000, EndMs: 99000, Text: "Photosynthesis turns sunlight into chemical energy."},
+		{StartMs: 101000, EndMs: 104000, Text: "Chlorophyll absorbs red and blue light."},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.SaveTrack(ctx, fr.RouteID, Track{Kind: "VTT_CAPTION", Lang: "fr", Auto: true, Cues: []captions.Cue{
+		{StartMs: 42000, EndMs: 45000, Text: "La photosynthèse transforme la lumière en sucre."},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	// Give every window a vector: the French one points along axis 1, the rest along axis 2.
+	rows, _ := pool.Query(ctx, `SELECT w.id::text, w.route_id::text FROM moment_windows w JOIN availability_routes r ON r.id = w.route_id WHERE r.source_domain = $1`, dom)
+	var ids []string
+	var vecs [][]float32
+	for rows.Next() {
+		var id, rid string
+		rows.Scan(&id, &rid)
+		ids = append(ids, id)
+		if rid == fr.RouteID {
+			vecs = append(vecs, unit(1))
+		} else {
+			vecs = append(vecs, unit(2))
+		}
+	}
+	rows.Close()
+	if err := s.SetEmbeddings(ctx, ids, vecs); err != nil {
+		t.Fatal(err)
+	}
+
+	mine := func(hits []Hit) []Hit {
+		var out []Hit
+		for _, h := range hits {
+			if h.Domain == dom {
+				out = append(out, h)
+			}
+		}
+		return out
+	}
+
+	// Lexical: exact word, exact moment, highlighted.
+	hits, sem, err := s.Search(ctx, "chlorophyll", nil, SearchOptions{Region: "TZ"})
+	hits = mine(hits)
+	if err != nil || sem || len(hits) != 1 {
+		t.Fatalf("lexical: hits=%+v sem=%v err=%v", hits, sem, err)
+	}
+	h := hits[0]
+	if h.StartMs != 101000 || h.MatchedBy != "text" || !strings.Contains(h.Snippet, MarkStart+"Chlorophyll"+MarkEnd) {
+		t.Fatalf("lexical hit = %+v", h)
+	}
+	if h.DeepLink != "https://"+dom+"/videos/watch/bio?start=101" {
+		t.Fatalf("deep link = %s", h.DeepLink)
+	}
+	if h.EmbedURL != "" {
+		t.Fatal("an unverified route must not expose an embed")
+	}
+
+	// Semantic: an English query near the French window's vector finds it,
+	// but only in a region where that video is available.
+	hits, sem, err = s.Search(ctx, "how do plants make sugar", fakeQuery(unit(1)), SearchOptions{Region: "FR"})
+	if err != nil {
+		t.Fatalf("semantic search: %v", err)
+	}
+	hits = mine(hits)
+	if !sem || len(hits) != 1 || hits[0].Title != "Cours de biologie" || hits[0].MatchedBy != "meaning" || !hits[0].Auto || hits[0].StartMs != 42000 {
+		t.Fatalf("semantic FR: %+v", hits)
+	}
+	if strings.Contains(hits[0].Snippet, MarkStart) || hits[0].Snippet != "La photosynthèse transforme la lumière en sucre." {
+		t.Fatalf("a meaning-only match must show its caption line unhighlighted: %q", hits[0].Snippet)
+	}
+	hits, _, err = s.Search(ctx, "how do plants make sugar", fakeQuery(unit(1)), SearchOptions{Region: "TZ"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mine(hits)) != 0 {
+		t.Fatalf("a FR-only video must not appear in TZ: %+v", mine(hits))
+	}
+
+	// A far-away vector matches nothing semantically (the distance floor).
+	hits, _, err = s.Search(ctx, "zzzz", fakeQuery(unit(7)), SearchOptions{Region: "FR"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mine(hits)) != 0 {
+		t.Fatalf("unrelated query matched: %+v", mine(hits))
+	}
+
+	// Both lists agree: matched by both, and overlapping windows collapse to one hit.
+	hits, _, err = s.Search(ctx, "photosynthesis", fakeQuery(unit(2)), SearchOptions{Region: "TZ"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits = mine(hits)
+	if len(hits) == 0 || hits[0].MatchedBy != "both" || hits[0].StartMs != 95000 {
+		t.Fatalf("both: %+v", hits)
+	}
+	seen := map[string]int{}
+	for _, x := range hits {
+		seen[x.RouteID]++
+	}
+	if seen[bio.RouteID] > 2 {
+		t.Fatalf("per-route cap exceeded: %v", seen)
+	}
+	for i := range hits {
+		for j := i + 1; j < len(hits); j++ {
+			if hits[i].RouteID == hits[j].RouteID && abs(hits[i].StartMs-hits[j].StartMs) < 5000 {
+				t.Fatalf("duplicate moments: %+v %+v", hits[i], hits[j])
+			}
+		}
+	}
+
+	// Empty query.
+	if hits, _, _ := s.Search(ctx, "   ", nil, SearchOptions{}); hits != nil {
+		t.Fatal("blank query must return nothing")
+	}
+}

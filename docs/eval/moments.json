@@ -1,0 +1,37 @@
+{
+  "description": "Hand-built moment-search test set (BUILD-PLAN Phase 4 exit). Targets are real caption lines from the indexed corpus on 27 Nov 2026, chosen only from windows that had embeddings. Queries were written by hand: exact = a verbatim phrase; paraphrase = the same idea in other words; crosslingual = an English query for a French or German moment. A query passes at rank k when a result from the target page starts within toleranceMs of the target.",
+  "toleranceMs": 30000,
+  "region": "TZ",
+  "queries": [
+    {"category": "exact", "query": "They don't know how to plant a freaking seed", "page": "https://blurt.media/videos/watch/a041a77d-f8e9-453e-91af-2689ad60af71", "startMs": 3168730},
+    {"category": "exact", "query": "stop this craze to drive towards almost certain nuclear destruction", "page": "https://autonomy.tube/videos/watch/6a275d07-efab-4ea6-8fa9-06739eb9426d", "startMs": 769900},
+    {"category": "exact", "query": "Anbieter müssen demnach prinzipiell für datenschutzfreundliche Voreinstellungen sorgen", "page": "https://fair.tube/videos/watch/e8ffbce5-6dda-4f29-8b77-ec42a9ecd115", "startMs": 62280},
+    {"category": "exact", "query": "la question du montant de l'imposition", "page": "https://indymotion.fr/videos/watch/c4c83ef1-7c1f-4cbb-b051-831fb883f906", "startMs": 357490},
+    {"category": "exact", "query": "target their ad spaces so precisely", "page": "https://fair.tube/videos/watch/f70ba39a-5b9f-411b-aa1c-b15c579edc7d", "startMs": 29620},
+    {"category": "exact", "query": "meshes or scene nodes or skeletons", "page": "https://clip.place/videos/watch/521f068e-5411-4e29-86c1-b364f669e500", "startMs": 38680},
+    {"category": "exact", "query": "carry the torch of liberty and freedom around the world at the point of a gun", "page": "https://autonomy.tube/videos/watch/57ae0ccf-6667-410a-b0ba-62cbc131ecd2", "startMs": 513870},
+    {"category": "exact", "query": "processing of your data for direct marketing purposes", "page": "https://fair.tube/videos/watch/7276768c-4db2-45a3-8f19-9a20fc055ab9", "startMs": 84120},
+    {"category": "exact", "query": "les extinctions il y en a mais ça reste encore assez marginal", "page": "https://indymotion.fr/videos/watch/7cc1476a-bd6b-4f7c-9be7-20e4f21f744f", "startMs": 351860},
+    {"category": "exact", "query": "Solidaritätskampagne zur Anerkennung der Frauenverteidigungseinheiten", "page": "https://lokalmedial.de/videos/watch/1ea5d34b-b4c4-40cc-95dc-8fc5f9303c04", "startMs": 572600},
+
+    {"category": "paraphrase", "query": "people today can't even grow their own food", "page": "https://blurt.media/videos/watch/a041a77d-f8e9-453e-91af-2689ad60af71", "startMs": 3168730},
+    {"category": "paraphrase", "query": "ending the rush toward an atomic war", "page": "https://autonomy.tube/videos/watch/6a275d07-efab-4ea6-8fa9-06739eb9426d", "startMs": 769900},
+    {"category": "paraphrase", "query": "how advertisers aim adverts at you using your personal data", "page": "https://fair.tube/videos/watch/f70ba39a-5b9f-411b-aa1c-b15c579edc7d", "startMs": 29620},
+    {"category": "paraphrase", "query": "spreading American freedom through military force", "page": "https://autonomy.tube/videos/watch/57ae0ccf-6667-410a-b0ba-62cbc131ecd2", "startMs": 513870},
+    {"category": "paraphrase", "query": "a state-run economy designed to serve the government", "page": "https://autonomy.tube/videos/watch/04745feb-418f-495f-aa41-458f14f8f203", "startMs": 211350},
+    {"category": "paraphrase", "query": "rewetting peatland keeps the carbon locked in the ground", "page": "https://fair.tube/videos/watch/627d6a8e-48d0-4356-9270-f689972b8f08", "startMs": 309980},
+    {"category": "paraphrase", "query": "she smokes her first cigarette of the day before doing her makeup", "page": "https://blurt.media/videos/watch/1fa3028b-93ef-480c-96bb-d86a72978a49", "startMs": 131310},
+    {"category": "paraphrase", "query": "assessing how critical and sensitive the company's data is", "page": "https://clip.place/videos/watch/ace3247c-e710-459f-84cb-5cb7ac47f18a", "startMs": 84400},
+    {"category": "paraphrase", "query": "a long-standing strategic ally of Iran", "page": "https://autonomy.tube/videos/watch/a64cc021-8d15-45f3-b7d0-af391ddab319", "startMs": 212580},
+    {"category": "paraphrase", "query": "cheap opaque cost-cutting that puts the whole world at risk of pandemics", "page": "https://clip.place/videos/watch/8df6cbd8-938a-45e7-8a9a-8cd7c825a932", "startMs": 104580},
+
+    {"category": "crosslingual", "query": "providers must use privacy-friendly default settings", "page": "https://fair.tube/videos/watch/e8ffbce5-6dda-4f29-8b77-ec42a9ecd115", "startMs": 62280},
+    {"category": "crosslingual", "query": "the question of how much tax to levy", "page": "https://indymotion.fr/videos/watch/c4c83ef1-7c1f-4cbb-b051-831fb883f906", "startMs": 357490},
+    {"category": "crosslingual", "query": "extinctions do happen but they are still fairly marginal", "page": "https://indymotion.fr/videos/watch/7cc1476a-bd6b-4f7c-9be7-20e4f21f744f", "startMs": 351860},
+    {"category": "crosslingual", "query": "a solidarity campaign to recognise the women's defence units", "page": "https://lokalmedial.de/videos/watch/1ea5d34b-b4c4-40cc-95dc-8fc5f9303c04", "startMs": 572600},
+    {"category": "crosslingual", "query": "the court ruled on what freedom of expression means", "page": "https://lokalmedial.de/videos/watch/5caa5035-bf0d-4596-83d7-37672262377d", "startMs": 109780},
+    {"category": "crosslingual", "query": "looking each other in the eye, Madam MP", "page": "https://indymotion.fr/videos/watch/b931f50f-bdca-427a-ae6c-d99b5f3cf6ac", "startMs": 39350},
+    {"category": "crosslingual", "query": "the Bank for International Settlements published a report", "page": "https://indymotion.fr/videos/watch/5aca4eb9-4d13-4480-a07b-c5f0dd121eba", "startMs": 193730},
+    {"category": "crosslingual", "query": "none of these flat-rate allowances is enough", "page": "https://fair.tube/videos/watch/1cea306f-3e25-4474-8fb6-0f96b437a503", "startMs": 164680}
+  ]
+}

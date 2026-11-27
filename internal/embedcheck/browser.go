@@ -108,6 +108,32 @@ func (b *Browser) Close() {
 
 // Check loads embedURL in a sandboxed frame and classifies what renders.
 func (b *Browser) Check(ctx context.Context, embedURL string) Result {
+	r, _ := b.CheckDetailed(ctx, embedURL)
+	return r
+}
+
+// CheckDetailed is Check that also returns caption files the player
+// requested while loading (BUILD-PLAN A4: captions loaded by JavaScript).
+func (b *Browser) CheckDetailed(ctx context.Context, embedURL string) (Result, []string) {
+	var capMu sync.Mutex
+	captured := map[string]bool{}
+	result := b.check(ctx, embedURL, func(u string) {
+		capMu.Lock()
+		if len(captured) < 20 {
+			captured[u] = true
+		}
+		capMu.Unlock()
+	})
+	capMu.Lock()
+	defer capMu.Unlock()
+	out := make([]string, 0, len(captured))
+	for u := range captured {
+		out = append(out, u)
+	}
+	return result, out
+}
+
+func (b *Browser) check(ctx context.Context, embedURL string, onCaption func(string)) Result {
 	tab, cancelTab := chromedp.NewContext(b.ctx)
 	defer cancelTab()
 	tab, cancelTimeout := context.WithTimeout(tab, b.opts.MaxWait+10*time.Second)
@@ -138,6 +164,9 @@ func (b *Browser) Check(ctx context.Context, embedURL string) Result {
 			case e.ResourceType == network.ResourceTypeMedia || extract.IsMediaURL(e.Request.URL):
 				_ = fetch.FailRequest(e.RequestID, network.ErrorReasonBlockedByClient).Do(exec) // Law 3
 			default:
+				if IsCaptionRequest(string(e.ResourceType), e.Request.URL) {
+					onCaption(e.Request.URL)
+				}
 				_ = fetch.ContinueRequest(e.RequestID).Do(exec)
 			}
 		}()

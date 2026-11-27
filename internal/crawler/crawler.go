@@ -29,6 +29,7 @@ import (
 	"vision/internal/fetch"
 	"vision/internal/frontier"
 	"vision/internal/ingest"
+	"vision/internal/moments"
 	"vision/internal/netgate"
 	"vision/internal/politeness"
 	"vision/internal/robots"
@@ -58,6 +59,7 @@ type Crawler struct {
 	Policies *domainpolicy.Store
 	Frontier *frontier.Store
 	Ingest   *ingest.Store
+	Moments  *moments.Store // caption cues and windows (Phase 4)
 	Limiter  *politeness.Limiter
 	// Invalidate drops cached manifests for works whose routes were removed; optional.
 	Invalidate func(ctx context.Context, workIDs []string)
@@ -350,13 +352,23 @@ func (c *Crawler) process(parent context.Context, it frontier.Item) {
 // errGone means the URL no longer exists (404/410) or is not crawlable content.
 var errGone = errors.New("gone")
 
+// HTTPStatusError is a non-2xx answer other than 404/410.
+type HTTPStatusError struct{ Status int }
+
+func (e *HTTPStatusError) Error() string { return fmt.Sprintf("status %d", e.Status) }
+
+// Refused reports whether the host denied access (401, 403).
+func (e *HTTPStatusError) Refused() bool {
+	return e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden
+}
+
 // statusErr turns a non-2xx response into the right outcome.
 func statusErr(resp fetch.Response) error {
 	switch {
 	case resp.Status == http.StatusNotFound || resp.Status == http.StatusGone:
 		return errGone
 	case resp.Status < 200 || resp.Status >= 300:
-		return fmt.Errorf("status %d", resp.Status)
+		return &HTTPStatusError{Status: resp.Status}
 	}
 	return nil
 }

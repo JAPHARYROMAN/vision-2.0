@@ -8,7 +8,7 @@ A neutral, clearnet-only media index and universal availability resolver.
 
 ## Status
 
-Phases 0 to 3 of the build plan are done.
+Phases 0 to 4 of the build plan are done.
 
 | Piece | Where |
 |---|---|
@@ -32,6 +32,9 @@ Phases 0 to 3 of the build plan are done.
 | Crawler, verifier, seeding | `internal/crawler`, `cmd/crawler` |
 | Gated egress proxy for the headless browser | `internal/egress` |
 | Embed verification in headless Chrome (header probe, player detection, media never fetched) | `internal/embedcheck` |
+| Caption parsing: WebVTT, SRT, TTML, HLS and DASH subtitle tracks | `internal/captions` |
+| Moment storage, windows, hybrid search (text + meaning, RRF), evaluation | `internal/moments` |
+| Local multilingual embeddings client (Text Embeddings Inference) | `internal/embed` |
 | Viewing Shell: sandboxed player, YouTube/Vimeo controls, start-time seeking, queue, keyboard and screen-reader support | `web/static/shell.js`, `adapters.js`, `queue.js` |
 
 ## Development
@@ -127,7 +130,7 @@ The crawler, the liveness verifier and the opt-out sweep run as containers that 
 docker compose -f deploy/docker-compose.yml --profile crawler up -d --build
 docker compose -f deploy/docker-compose.yml logs -f crawler          # progress every 30 s
 docker compose -f deploy/docker-compose.yml --profile crawler run --rm --no-deps crawler stats
-docker compose -f deploy/docker-compose.yml --profile crawler stop crawler verifier sweeper embedcheck
+docker compose -f deploy/docker-compose.yml --profile crawler stop crawler verifier sweeper embedcheck moments embeddings
 ```
 
 The `embedcheck` service verifies embeds in headless Chrome so that only embeds that render are offered as "Play here" (ADR 0006). To verify locally instead, and to measure how many embeds marked playable still pass:
@@ -137,5 +140,15 @@ export VISION_CHROME_PATH="C:/Program Files/Google/Chrome/Application/chrome.exe
 go run ./cmd/crawler embeds -for 10m        # verify embeds that are due
 go run ./cmd/crawler embeds -audit 100      # re-check 100 playable embeds; prints the pass rate
 ```
+
+The `moments` service fetches captions (PeerTube, Internet Archive, page and player tracks) and embeds 30-second windows with the local `embeddings` service. Search results include "Moments inside videos" that play from the matching second. To run it locally and to score it:
+
+```sh
+export VISION_EMBED_URL="http://127.0.0.1:58080"   # the embeddings service
+go run ./cmd/crawler moments -for 10m             # fetch captions, embed windows
+go run ./cmd/crawler moments-eval                 # score docs/eval/moments.json (text-only vs hybrid)
+```
+
+Start the web server with `VISION_EMBED_URL` set to enable search by meaning; without it, moment search is text-only.
 
 Seed commands work the same way inside the container, for example `... run --rm --no-deps crawler seed-peertube -limit 100`. Set `VISION_CRAWL_WORKERS` to change crawl concurrency (default 16). Logs are capped at 50 MB per service.

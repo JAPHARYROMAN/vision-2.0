@@ -32,8 +32,10 @@ import (
 	"vision/internal/api"
 	"vision/internal/catalog"
 	"vision/internal/domainpolicy"
+	"vision/internal/embed"
 	"vision/internal/frontier"
 	"vision/internal/ingest"
+	"vision/internal/moments"
 	"vision/internal/netgate"
 	"vision/internal/optout"
 	"vision/internal/resolver"
@@ -163,7 +165,13 @@ func serve(ctx context.Context, log *slog.Logger) error {
 			}
 		}
 	}
-	handler := api.New(repo, res, api.Config{DefaultRegion: region, Static: web.Static(), OptOut: optOut}, log)
+	apiCfg := api.Config{DefaultRegion: region, Static: web.Static(), OptOut: optOut, Moments: moments.NewStore(pool)}
+	if u := env("VISION_EMBED_URL", ""); u != "" {
+		apiCfg.Embedder = embed.New(u) // semantic moment search
+	} else {
+		log.Warn("VISION_EMBED_URL not set; moment search is text-only")
+	}
+	handler := api.New(repo, res, apiCfg, log)
 
 	srv := &http.Server{
 		Addr:              env("VISION_ADDR", "127.0.0.1:8080"),

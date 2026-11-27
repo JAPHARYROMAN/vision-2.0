@@ -21,8 +21,10 @@ import (
 
 	"vision/internal/domainpolicy"
 	"vision/internal/embedcheck"
+	"vision/internal/extract"
 	"vision/internal/frontier"
 	"vision/internal/ingest"
+	"vision/internal/moments"
 	"vision/internal/netgate"
 	"vision/internal/politeness"
 	"vision/internal/robots"
@@ -398,5 +400,130 @@ func TestEmbedVerification(t *testing.T) {
 	}
 	if n, _ := c.EmbedBatch(ctx, browser, 100); n != 0 {
 		t.Errorf("%d embeds due again immediately after conclusive checks", n)
+	}
+}
+
+func TestCaptionIngestion(t *testing.T) {
+	ts := newTestSite(t)
+	c, pool := newTestCrawler(t, ts)
+	ctx := context.Background()
+	c.Moments = moments.NewStore(pool)
+
+	var mediaHits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/robots.txt", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	mux.HandleFunc("/subs/en.vtt", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nPhotosynthesis turns light into sugar.\n\n00:01:00.000 --> 00:01:02.000\nChlorophyll absorbs red and blue light.\n")
+	})
+	mux.HandleFunc("/hls/master.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		fmt.Fprint(w, "#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",LANGUAGE=\"sw\",NAME=\"Kiswahili\",URI=\"subs.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1,SUBTITLES=\"s\"\nvideo.m3u8\n")
+	})
+	mux.HandleFunc("/hls/subs.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		fmt.Fprint(w, "#EXTM3U\n#EXTINF:6,\ns0.vtt\n#EXTINF:6,\ns1.vtt\n#EXT-X-ENDLIST\n")
+	})
+	mux.HandleFunc("/hls/s0.vtt", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000\n\n00:00:01.000 --> 00:00:02.000\nHabari za asubuhi\n")
+	})
+	mux.HandleFunc("/hls/s1.vtt", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:540000,LOCAL:00:00:00.000\n\n00:00:00.500 --> 00:00:01.500\nKaribu darasani\n")
+	})
+	mux.HandleFunc("/hls/video.m3u8", func(w http.ResponseWriter, r *http.Request) { mediaHits.Add(1) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	su, _ := url.Parse(ts.srv.URL)
+	sap := netip.MustParseAddrPort(su.Host)
+	cu, _ := url.Parse(srv.URL)
+	cap := netip.MustParseAddrPort(cu.Host)
+	cfg := netgate.DefaultConfig()
+	cfg.AllowedPorts = append(cfg.AllowedPorts, sap.Port(), cap.Port())
+	cfg.ExtraAllowedPrefixes = []netip.Prefix{netip.PrefixFrom(sap.Addr(), 32)}
+	cfg.Resolver = fakeResolver{site: {sap.Addr()}, "subs-" + site: {cap.Addr()}}
+	c.Gate = netgate.New(cfg)
+	c.Client = netgate.NewHTTPClient(c.Gate, netgate.DefaultClientOptions())
+	c.Robots = robots.NewChecker(c.Client, robots.NewMemoryStore())
+	defer pool.Exec(ctx, `DELETE FROM domain_policies WHERE domain = $1`, "subs-"+site)
+
+	subs := fmt.Sprintf("http://subs-%s:%d", site, cap.Port())
+	r, err := c.Ingest.Upsert(ctx, ingest.Candidate{
+		PageURL: ts.origin + "/lecture/1", Title: "Plant biology", Via: "JSON_LD",
+		Captions: []extract.Caption{
+			{URL: subs + "/subs/en.vtt", Lang: "en", Kind: "captions"},
+			{URL: subs + "/hls/master.m3u8", Lang: "", Kind: "subtitles"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n, err := c.CaptionBatch(ctx, 100); err != nil || n < 1 {
+		t.Fatalf("CaptionBatch: n=%d err=%v", n, err)
+	}
+	var status string
+	var cues int
+	pool.QueryRow(ctx, `SELECT captions_status, caption_cues FROM availability_routes WHERE id = $1`, r.RouteID).Scan(&status, &cues)
+	if status != "OK" || cues != 4 {
+		t.Fatalf("status=%s cues=%d, want OK 4", status, cues)
+	}
+	var swStart int
+	pool.QueryRow(ctx, `SELECT start_ms FROM media_moments WHERE route_id = $1 AND lang = 'sw' AND text = 'Karibu darasani'`, r.RouteID).Scan(&swStart)
+	if swStart != 6500 {
+		t.Errorf("HLS segment cue at %d ms, want 6500 (timestamp map applied)", swStart)
+	}
+	var hits int
+	pool.QueryRow(ctx, `SELECT count(*) FROM moment_windows WHERE route_id = $1 AND text_tsv @@ plainto_tsquery('simple', 'chlorophyll')`, r.RouteID).Scan(&hits)
+	if hits == 0 {
+		t.Error("caption text is not searchable in moment windows")
+	}
+	if mediaHits.Load() != 0 {
+		t.Errorf("a video playlist was fetched %d times", mediaHits.Load())
+	}
+}
+
+func TestCaptionStatusFromHTTPErrors(t *testing.T) {
+	ts := newTestSite(t)
+	c, pool := newTestCrawler(t, ts)
+	ctx := context.Background()
+	c.Moments = moments.NewStore(pool)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/robots.txt", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	mux.HandleFunc("/denied.vtt", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) })
+	mux.HandleFunc("/broken.vtt", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	su, _ := url.Parse(ts.srv.URL)
+	sap := netip.MustParseAddrPort(su.Host)
+	cu, _ := url.Parse(srv.URL)
+	cap := netip.MustParseAddrPort(cu.Host)
+	cfg := netgate.DefaultConfig()
+	cfg.AllowedPorts = append(cfg.AllowedPorts, sap.Port(), cap.Port())
+	cfg.ExtraAllowedPrefixes = []netip.Prefix{netip.PrefixFrom(sap.Addr(), 32)}
+	cfg.Resolver = fakeResolver{site: {sap.Addr()}, "subs-" + site: {cap.Addr()}}
+	c.Gate = netgate.New(cfg)
+	c.Client = netgate.NewHTTPClient(c.Gate, netgate.DefaultClientOptions())
+	c.Robots = robots.NewChecker(c.Client, robots.NewMemoryStore())
+	defer pool.Exec(ctx, `DELETE FROM domain_policies WHERE domain = $1`, "subs-"+site)
+	subs := fmt.Sprintf("http://subs-%s:%d", site, cap.Port())
+
+	for name, path := range map[string]string{"denied": "/denied.vtt", "broken": "/broken.vtt", "missing": "/missing.vtt"} {
+		if _, err := c.Ingest.Upsert(ctx, ingest.Candidate{PageURL: ts.origin + "/cap/" + name, Title: name, Via: "JSON_LD",
+			Captions: []extract.Caption{{URL: subs + path, Lang: "en"}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		if n, _ := c.CaptionBatch(ctx, 100); n == 0 {
+			break
+		}
+	}
+	for name, want := range map[string]string{"denied": "BLOCKED", "broken": "ERROR", "missing": "NONE"} {
+		var status string
+		pool.QueryRow(ctx, `SELECT captions_status FROM availability_routes WHERE page_url = $1`, ts.origin+"/cap/"+name).Scan(&status)
+		if status != want {
+			t.Errorf("%s: status %s, want %s", name, status, want)
+		}
 	}
 }

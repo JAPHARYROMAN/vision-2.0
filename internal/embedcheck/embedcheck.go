@@ -93,6 +93,21 @@ func ProbeResult(status int, h http.Header) (Result, bool) {
 	return "", true
 }
 
+// IsCaptionRequest reports whether a browser request is for a caption file.
+func IsCaptionRequest(resourceType, rawURL string) bool {
+	if !strings.HasPrefix(rawURL, "https://") {
+		return false
+	}
+	if strings.EqualFold(resourceType, "TextTrack") {
+		return true
+	}
+	u := strings.ToLower(rawURL)
+	if i := strings.IndexAny(u, "?#"); i >= 0 {
+		u = u[:i]
+	}
+	return strings.HasSuffix(u, ".vtt") || strings.HasSuffix(u, ".srt") || strings.HasSuffix(u, ".ttml")
+}
+
 // detectScript runs inside the embed frame and returns "", "OK", "PLAYER_ERROR"
 // or "BLOCKED". It is polled until it returns a verdict or time runs out.
 const detectScript = `(() => {

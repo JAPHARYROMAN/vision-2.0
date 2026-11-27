@@ -179,3 +179,18 @@ body.theater .shell-stage { max-height: 80vh; margin: 0 auto; }
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto !important; transition: none !important; }
 }
+
+/* ---------- moments ---------- */
+.section-title { font-size: 1rem; margin: 1.75rem 0 0.75rem; }
+.section-title:first-of-type { margin-top: 0.25rem; }
+.moments { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.6rem; }
+.moment { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); padding: 0.75rem 0.9rem; }
+.moment-head { display: flex; gap: 0.6rem; align-items: baseline; }
+.moment-time { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--accent); min-width: 3.5rem; }
+.moment-title { font-weight: 600; color: var(--text); }
+.moment-snippet { margin: 0.35rem 0 0.5rem; }
+.moment-snippet mark { background: color-mix(in srgb, var(--focus) 35%, transparent); color: inherit; border-radius: 3px; padding: 0 0.1em; }
+.moment-foot { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; justify-content: space-between; }
+.moment-meta { color: var(--muted); font-size: 0.8rem; }
+.moment-play { font-size: 0.875rem; }
+a.moment-play { padding: 0.35rem 0; }

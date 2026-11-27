@@ -85,3 +85,37 @@ func TestSizeCapAndErrorStatus(t *testing.T) {
 		t.Fatalf("410: %+v %v", r, err)
 	}
 }
+
+func TestAllowManifestReadsManifestsOnly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/master.m3u8":
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			fmt.Fprint(w, "#EXTM3U")
+		case "/show.mpd":
+			w.Header().Set("Content-Type", "application/dash+xml")
+			fmt.Fprint(w, "<MPD/>")
+		case "/clip.mp4":
+			w.Header().Set("Content-Type", "video/mp4")
+		case "/audio":
+			w.Header().Set("Content-Type", "audio/mpeg")
+		}
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+
+	for _, p := range []string{"/master.m3u8", "/show.mpd"} {
+		if _, err := Do(ctx, srv.Client(), Request{URL: srv.URL + p}); !errors.Is(err, ErrMedia) {
+			t.Errorf("%s without AllowManifest: %v", p, err)
+		}
+		r, err := Do(ctx, srv.Client(), Request{URL: srv.URL + p, AllowManifest: true})
+		if err != nil || len(r.Body) == 0 {
+			t.Errorf("%s with AllowManifest: %v", p, err)
+		}
+	}
+	for _, p := range []string{"/clip.mp4", "/audio"} {
+		if _, err := Do(ctx, srv.Client(), Request{URL: srv.URL + p, AllowManifest: true}); !errors.Is(err, ErrMedia) {
+			t.Errorf("%s must stay refused with AllowManifest: %v", p, err)
+		}
+	}
+}

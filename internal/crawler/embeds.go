@@ -20,6 +20,12 @@ type EmbedChecker interface {
 	Check(ctx context.Context, embedURL string) embedcheck.Result
 }
 
+// CaptionCapturer is a browser stage that also reports caption files the
+// player requested; *embedcheck.Browser implements it.
+type CaptionCapturer interface {
+	CheckDetailed(ctx context.Context, embedURL string) (embedcheck.Result, []string)
+}
+
 const (
 	// embedRetry is how soon an inconclusive check runs again.
 	embedRetry = 24 * time.Hour
@@ -71,7 +77,7 @@ func (c *Crawler) RunEmbedChecker(ctx context.Context, browser EmbedChecker, bat
 func (c *Crawler) verifyEmbed(parent context.Context, browser EmbedChecker, r ingest.EmbedRoute) {
 	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
 	defer cancel()
-	result := c.checkEmbed(ctx, browser, r.EmbedURL)
+	result, captured := c.checkEmbed(ctx, browser, r.EmbedURL)
 	if parent.Err() != nil {
 		return // shutting down: leave the route as it was
 	}
@@ -84,6 +90,12 @@ func (c *Crawler) verifyEmbed(parent context.Context, browser EmbedChecker, r in
 		c.Stats.Inc("embed_recheck_inline")
 		if result == embedcheck.OK {
 			c.Stats.Inc("embed_recheck_inline_ok")
+		}
+	}
+
+	if len(captured) > 0 {
+		if n, err := c.Ingest.AddCaptionTracks(settle, r.ID, captured); err == nil && n > 0 {
+			c.Stats.Add("captions_discovered_by_browser", int64(n))
 		}
 	}
 
@@ -102,40 +114,43 @@ func (c *Crawler) verifyEmbed(parent context.Context, browser EmbedChecker, r in
 }
 
 // checkEmbed runs admission, the header probe and the browser stage.
-func (c *Crawler) checkEmbed(ctx context.Context, browser EmbedChecker, embedURL string) embedcheck.Result {
+func (c *Crawler) checkEmbed(ctx context.Context, browser EmbedChecker, embedURL string) (embedcheck.Result, []string) {
 	u, err := url.Parse(embedURL)
 	if err != nil {
-		return embedcheck.HTTPError
+		return embedcheck.HTTPError, nil
 	}
 	if u.Scheme != "https" {
-		return embedcheck.Insecure
+		return embedcheck.Insecure, nil
 	}
 	u, delay, err := c.admit(ctx, embedURL)
 	if err != nil {
 		if _, ok := notAdmitted(err); ok {
-			return embedcheck.Blocked
+			return embedcheck.Blocked, nil
 		}
-		return embedcheck.Timeout
+		return embedcheck.Timeout, nil
 	}
 	// Hold the host's politeness slot for the probe and the browser visit.
 	release, err := c.Limiter.Acquire(ctx, u.Hostname(), delay)
 	if err != nil {
-		return embedcheck.Timeout
+		return embedcheck.Timeout, nil
 	}
 	defer release()
 
 	resp, err := fetch.Do(ctx, c.Client, fetch.Request{URL: u.String(), MaxBytes: 2 << 20, Accept: "text/html,*/*;q=0.5"})
 	switch {
 	case errors.Is(err, fetch.ErrMedia):
-		return embedcheck.NoPlayer // a bare media file is not an embeddable player page
+		return embedcheck.NoPlayer, nil // a bare media file is not an embeddable player page
 	case err != nil:
-		return embedcheck.LoadFailed
+		return embedcheck.LoadFailed, nil
 	}
 	c.Stats.Inc("fetched")
 	if res, cont := embedcheck.ProbeResult(resp.Status, resp.Header); !cont {
-		return res
+		return res, nil
 	}
-	return browser.Check(ctx, u.String())
+	if d, ok := browser.(CaptionCapturer); ok {
+		return d.CheckDetailed(ctx, u.String())
+	}
+	return browser.Check(ctx, u.String()), nil
 }
 
 // AuditInline re-checks a random sample of embeds already marked playable and
