@@ -70,6 +70,9 @@ type Config struct {
 	Moments       Moments
 	// Embedder embeds queries for semantic moment search; nil means lexical only.
 	Embedder moments.QueryEmbedder
+	// Reranker reorders moment-search candidates with a cross-encoder; nil
+	// keeps the fused order.
+	Reranker moments.Reranker
 	// Auth and Workspace enable accounts; both nil keeps VISION login-free
 	// with no workspace.
 	Auth      Auth
@@ -210,7 +213,7 @@ func (s *Server) moments(w http.ResponseWriter, r *http.Request) {
 	}
 	semantic := false
 	hits, bands, err := rules.WithFallback(rs, func(x rules.Rules) ([]moments.Hit, error) {
-		h, sem, err := s.cfg.Moments.Search(ctx, q, emb, moments.SearchOptions{Region: region, Limit: limit, Rules: x})
+		h, sem, err := s.cfg.Moments.Search(ctx, q, emb, moments.SearchOptions{Region: region, Limit: limit, Rules: x, Reranker: s.cfg.Reranker})
 		semantic = semantic || sem
 		return h, err
 	}, func(h moments.Hit) string { return h.RouteID + "@" + strconv.Itoa(h.StartMs) })

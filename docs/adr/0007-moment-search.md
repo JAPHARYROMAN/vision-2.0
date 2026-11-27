@@ -1,6 +1,6 @@
 # 0007. Moment search: captions, windows, local embeddings, hybrid ranking
 
-- Status: accepted (revised 27 November 2026: model, window size and cut-off; see the revision section)
+- Status: accepted (revised 27 November 2026: model, window size and cut-off; cross-encoder reranking; see the revision sections)
 - Date: 2026-11-27
 
 ## Context
@@ -72,7 +72,31 @@ The Phase 4 exit criterion, a spoken-phrase query finding the right moment, is m
 
 Paraphrase improved on Phase 4 (70% to 80% in the top 10; 100% on the held-out set), but cross-language fell (25% to 12%), so the experiment's gain did not carry over. Exact search over the live vectors explains why: most cross-language targets have 23 to 664 other videos with a closer window, while paraphrase targets mostly have 0 to 10. The model's same-language bias barely shows on a 116-video corpus and dominates on a large one. The HNSW index, the cut-off and the fusion are not the cause. The fix to try next is a multilingual cross-encoder reranker over the fused candidates, now affordable on the GPU, plus a larger candidate pool for queries whose best semantic matches are all in the query's own language.
 
+## Revision, 27 November 2026: cross-encoder reranking
+
+**Change.** An optional rerank stage (`VISION_RERANK_URL`). A multilingual cross-encoder, `BAAI/bge-reranker-v2-m3`, runs in Text Embeddings Inference (`/rerank`) as a second GPU container, `reranker`, next to `embeddings`. With it, both candidate lists widen from 60 to 150 windows, the best 100 fused candidates are scored by reading (query, window text) together, and the per-video deduplication and limit then apply to the reranked order. Candidates beyond the first 100 keep their fused order after them. A hit's score becomes the cross-encoder's relevance (a logistic of its logit). If the reranker fails, search returns the fused order. Without `VISION_RERANK_URL` nothing changes.
+
+**Cost.** The reranker takes about 1.26 GB of GPU memory in fp16, so both models use about 2 GB of the RTX 4060's 8 GB. The container uses about 1.0–1.4 GB of host memory (limit 3 GB). Scoring 100 windows takes about 310 ms on the GPU while the embedding worker also runs. On CPU it would cost seconds per search, so `docker-compose.cpu.yml` does not start it. Search latency on all 46 eval queries, measured interleaved while the crawler and embedding worker loaded Postgres: median 384 ms → 842 ms, p90 1.17 s → 1.38 s. A first version also raised `hnsw.ef_search` from 200 to 450 for the wider pool. That doubled the overhead (median 1.45 s) and did not improve the main set, so `ef_search` stays at 200.
+
+**Results.** `crawler moments-eval` on the live index (about 1.5 million windows, the embedding backlog still draining), hybrid without and with reranking, run back to back. The pool size and `ef_search` were chosen on the main set only. The held-out set was scored once before the change and once with the final configuration.
+
+| Set | Category | n | Hybrid top 1 | Hybrid top 10 | Hybrid MRR | Reranked top 1 | Reranked top 10 | Reranked MRR |
+|---|---|---|---|---|---|---|---|---|
+| Main | Exact phrase | 10 | 60% | 100% | 0.80 | 100% | 100% | 1.00 |
+| Main | Paraphrase | 10 | 40% | 40% | 0.40 | 50% | 80% | 0.61 |
+| Main | Cross-language | 8 | 12% | 12% | 0.12 | 12% | 12% | 0.12 |
+| Main | All | 28 | 39% | 54% | 0.46 | 57% | 68% | 0.61 |
+| Held-out | Paraphrase | 8 | 25% | 88% | 0.38 | 62% | 100% | 0.73 |
+| Held-out | Cross-language | 10 | 0% | 0% | 0.00 | 0% | 0% | 0.00 |
+| Held-out | All | 18 | 11% | 39% | 0.17 | 28% | 44% | 0.33 |
+
+The hybrid baseline is lower than in the earlier live table (main-set paraphrase 80% to 40% in the top 10) because many more windows are now embedded, so each target has more competition. With a 100-per-list pool, main-set paraphrase reached 70% in the top 10, against 80% with 150.
+
+**Cross-language is unchanged, and the reason is retrieval.** A diagnostic on the main set (not the held-out set) located each missed cross-language target in the semantic ranking, with an exact-enough HNSW scan (`ef_search` 1000, iterative scan, top 1,000 windows). Five of the seven missed targets are not in the top 1,000, even when the scan is limited to the target's own language. The other two rank 126th and 811th. The cross-encoder scores several of them highly when shown them directly (logits 4.5, 5.0, 1.6 and 1.7, where the target windows of found paraphrases score 0.8 to 3.7). So reranking would help if the targets reached it, but e5-base's same-language bias keeps them out of any affordable candidate pool. Reranking 1,000 windows would cost about 3 seconds per search.
+
+**Decision.** Keep reranking, optional and on by default where the GPU service runs: it makes exact phrases rank first again and roughly doubles MRR for paraphrases on both sets, for about half a second per search. Cross-language recall needs better first-stage retrieval, not a better reranker. Candidates: a first-stage model with stronger cross-lingual alignment (for example `bge-m3` dense vectors, which the GPU now makes affordable to embed, at 1024 dimensions and a full re-embed), or per-language query debiasing (subtracting the query language's mean vector).
+
 ## Consequences and next steps
 
-- A multilingual cross-encoder reranker over the top 50 candidates would likely help cross-language queries most, but costs seconds per query on CPU; worth measuring once there is a GPU or a smaller reranker.
+- Cross-language retrieval is the open problem (see the reranking revision): the reranker cannot rescue targets that the first stage ranks beyond the top 1,000.
 - Machine-generated captions are labelled as such in results; uploader-set language labels are sometimes wrong (for example English speech labelled Yoruba) and are taken as given.

@@ -35,6 +35,7 @@ Phases 0 to 6 of the build plan are done.
 | Caption parsing: WebVTT, SRT, TTML, HLS and DASH subtitle tracks | `internal/captions` |
 | Moment storage, windows, hybrid search (text + meaning, RRF), evaluation | `internal/moments` |
 | Local multilingual embeddings client (Text Embeddings Inference) | `internal/embed` |
+| Cross-encoder reranker client for moment search (Text Embeddings Inference `/rerank`) | `internal/rerank` |
 | Viewing Shell: sandboxed player, YouTube/Vimeo controls, start-time seeking, queue, keyboard and screen-reader support | `web/static/shell.js`, `adapters.js`, `queue.js` |
 | Intent engine rules: vetoes (sites, creators) and relaxable requirements (languages, kinds, years) with fallback bands | `internal/rules` |
 | Sign-in: OpenID Connect, authorization code + PKCE, server-side sessions | `internal/auth` |
@@ -147,7 +148,7 @@ The crawler, the liveness verifier and the opt-out sweep run as containers that 
 docker compose -f deploy/docker-compose.yml --profile crawler up -d --build
 docker compose -f deploy/docker-compose.yml logs -f crawler          # progress every 30 s
 docker compose -f deploy/docker-compose.yml --profile crawler run --rm --no-deps crawler stats
-docker compose -f deploy/docker-compose.yml --profile crawler stop crawler verifier sweeper embedcheck moments embeddings
+docker compose -f deploy/docker-compose.yml --profile crawler stop crawler verifier sweeper embedcheck moments embeddings reranker
 ```
 
 The `embedcheck` service verifies embeds in headless Chrome so that only embeds that render are offered as "Play here" (ADR 0006). To verify locally instead, and to measure how many embeds marked playable still pass:
@@ -166,6 +167,6 @@ go run ./cmd/crawler moments -for 10m             # fetch captions, embed window
 go run ./cmd/crawler moments-eval                 # score docs/eval/moments.json (text-only vs hybrid)
 ```
 
-Start the web server with `VISION_EMBED_URL` set to enable search by meaning; without it, moment search is text-only.
+Start the web server with `VISION_EMBED_URL` set to enable search by meaning; without it, moment search is text-only. Set `VISION_RERANK_URL="http://127.0.0.1:58081"` (the `reranker` service, a multilingual cross-encoder on the GPU) to rerank the best candidates; `moments-eval` then also prints a reranked run. Without it, results keep the fused order.
 
 Seed commands work the same way inside the container, for example `... run --rm --no-deps crawler seed-peertube -limit 100`. Set `VISION_CRAWL_WORKERS` to change crawl concurrency (default 16). Logs are capped at 50 MB per service.

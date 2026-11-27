@@ -2,6 +2,7 @@ package moments
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -222,5 +223,120 @@ func TestSearchAppliesRules(t *testing.T) {
 	pool.Exec(ctx, `UPDATE canonical_works SET metadata = metadata || '{"creator":"troll@`+dom+`"}' WHERE id = $1`, en.WorkID)
 	if p := pages(SearchOptions{Rules: rules.Rules{BlockCreators: []string{"troll@" + dom}}}); !p[swURL] || p[enURL] {
 		t.Fatalf("blocked creator: %v", p)
+	}
+}
+
+// fakeReranker scores each text by the first keyword it contains.
+type fakeReranker struct {
+	keywords map[string]float64
+	err      error
+	calls    int
+	got      []string
+}
+
+func (f *fakeReranker) Scores(_ context.Context, q string, texts []string) ([]float64, error) {
+	f.calls++
+	f.got = texts
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := make([]float64, len(texts))
+	for i, t := range texts {
+		out[i] = -10
+		for k, v := range f.keywords {
+			if strings.Contains(t, k) {
+				out[i] = v
+			}
+		}
+	}
+	return out, nil
+}
+
+// The cross-encoder reorders the fused candidates: a meaning-only French
+// moment can outrank an English text match, and a failing reranker falls
+// back to the fused order.
+func TestSearchReranks(t *testing.T) {
+	s, ing, pool := setup(t)
+	ctx := context.Background()
+	en, _ := ing.Upsert(ctx, ingest.Candidate{PageURL: "https://" + dom + "/videos/watch/en", Title: "Volcano news", Via: ingest.ViaPeerTube})
+	fr, _ := ing.Upsert(ctx, ingest.Candidate{PageURL: "https://" + dom + "/videos/watch/fr", Title: "Volcans", Via: ingest.ViaPeerTube})
+	s.SaveTrack(ctx, en.RouteID, Track{Kind: "VTT_CAPTION", Lang: "en", Cues: []captions.Cue{{StartMs: 1000, EndMs: 3000, Text: "a volcano eruption in the news"}}})
+	s.SaveTrack(ctx, fr.RouteID, Track{Kind: "VTT_CAPTION", Lang: "fr", Cues: []captions.Cue{{StartMs: 60000, EndMs: 63000, Text: "le volcan est entré en éruption"}}})
+	// Only the French window is near the query vector.
+	pool.Exec(ctx, `UPDATE moment_windows w SET embedding = $1::halfvec FROM availability_routes r
+		WHERE r.id = w.route_id AND r.source_domain = $2 AND w.lang = 'fr'`, VectorLiteral(unit(4)), dom)
+	pool.Exec(ctx, `UPDATE moment_windows w SET embedding = $1::halfvec FROM availability_routes r
+		WHERE r.id = w.route_id AND r.source_domain = $2 AND w.lang = 'en'`, VectorLiteral(unit(5)), dom)
+
+	search := func(rr Reranker) []Hit {
+		hits, _, err := s.Search(ctx, "volcano eruption", fakeQuery(unit(4)), SearchOptions{Region: "TZ", Reranker: rr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []Hit
+		for _, h := range hits {
+			if h.Domain == dom {
+				out = append(out, h)
+			}
+		}
+		return out
+	}
+	// Without a reranker the two lists tie on rank 1; the order is by id, so
+	// only check both are found.
+	if hits := search(nil); len(hits) != 2 {
+		t.Fatalf("fused: %+v", hits)
+	}
+
+	rr := &fakeReranker{keywords: map[string]float64{"volcan est": 4, "volcano": -1}}
+	hits := search(rr)
+	if rr.calls != 1 || len(rr.got) == 0 || len(rr.got) > RerankTop {
+		t.Fatalf("reranker calls=%d texts=%d", rr.calls, len(rr.got))
+	}
+	if len(hits) != 2 || hits[0].Title != "Volcans" || hits[1].Title != "Volcano news" {
+		t.Fatalf("reranked order: %+v", hits)
+	}
+	if hits[0].MatchedBy != "meaning" || hits[0].Score <= hits[1].Score || hits[0].Score >= 1 {
+		t.Fatalf("reranked hit: %+v", hits[0])
+	}
+
+	rr = &fakeReranker{keywords: map[string]float64{"volcan est": -3, "volcano": 2}}
+	if hits := search(rr); len(hits) != 2 || hits[0].Title != "Volcano news" {
+		t.Fatalf("reranked order: %+v", hits)
+	}
+
+	failing := &fakeReranker{err: errors.New("down")}
+	if hits := search(failing); failing.calls != 1 || len(hits) != 2 {
+		t.Fatalf("failing reranker must fall back to fused results: %+v", hits)
+	}
+}
+
+// A route that vanishes between ranking and hydration is dropped without
+// shifting the other hits' scores or match kinds (it used to index past the
+// shortened slice).
+func TestSearchDropsVanishedRoute(t *testing.T) {
+	s, ing, _ := setup(t)
+	ctx := context.Background()
+	a, _ := ing.Upsert(ctx, ingest.Candidate{PageURL: "https://" + dom + "/videos/watch/a", Title: "A", Via: ingest.ViaPeerTube})
+	b, _ := ing.Upsert(ctx, ingest.Candidate{PageURL: "https://" + dom + "/videos/watch/b", Title: "B", Via: ingest.ViaPeerTube})
+	for _, r := range []ingest.Result{a, b} {
+		s.SaveTrack(ctx, r.RouteID, Track{Kind: "VTT_CAPTION", Lang: "en", Cues: []captions.Cue{{StartMs: 1000, EndMs: 3000, Text: "lava flows"}}})
+	}
+	picked := []*candidate{
+		{id: "1", routeID: a.RouteID, lang: "en", startMs: 0, endMs: 15000, lexRank: 1, text: "lava flows"},
+		{id: "2", routeID: "00000000-0000-0000-0000-000000000000", lang: "en", startMs: 0, endMs: 15000, semRank: 1, text: "gone"},
+		{id: "3", routeID: b.RouteID, lang: "en", startMs: 0, endMs: 15000, semRank: 2, text: "lava flows"},
+	}
+	hits, err := s.hydrateAll(ctx, picked, "lava")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 3 || hits[1].PageURL != "" {
+		t.Fatalf("hydrateAll must stay aligned with picked: %+v", hits)
+	}
+	scores := map[string]float64{"1": 0.9, "2": 0.5, "3": 0.1}
+	out := finish(hits, picked, func(c *candidate) float64 { return scores[c.id] })
+	if len(out) != 2 || out[0].Title != "A" || out[0].Score != 0.9 || out[0].MatchedBy != "text" ||
+		out[1].Title != "B" || out[1].Score != 0.1 || out[1].MatchedBy != "meaning" {
+		t.Fatalf("finish: %+v", out)
 	}
 }
