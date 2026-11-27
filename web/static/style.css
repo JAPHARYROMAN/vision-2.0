@@ -236,3 +236,35 @@ button.save-topic { background: var(--surface); color: var(--accent); border-col
 .collection-picker { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.6rem; flex-wrap: wrap; }
 .collection-picker select { font: inherit; padding: 0.3rem; border: 1px solid var(--control); border-radius: 6px; background: var(--surface); color: var(--text); }
 button.danger { background: #a1261b; border-color: #a1261b; color: #fff; }
+
+/* ---------- canonical graph and timelines (Phase 6) ---------- */
+
+.route-rel { display: block; font-size: 0.8rem; color: var(--muted); }
+.related { margin: 1rem 0 1.5rem; max-width: 46rem; }
+.related h2, .event-title { font-size: 1.05rem; margin: 0 0 0.4rem; }
+.shell-switch { margin-top: 0.5rem; }
+.shell-switch select, .review-actions select {
+  font: inherit; padding: 0.35rem; border: 1px solid var(--control); border-radius: 6px; background: var(--surface); color: var(--text);
+}
+
+.event { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.75rem 1rem; margin: 0 0 1rem; max-width: 52rem; }
+.event.new { border-left: 4px solid var(--accent); }
+.event h3 { font-size: 0.9rem; margin: 0.6rem 0 0.2rem; color: var(--muted); }
+.event details summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; margin-top: 0.6rem; }
+.timeline-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.25rem; }
+.timeline-item { overflow-wrap: anywhere; }
+.timeline-play { font-size: 1rem; padding: 0; text-align: left; }
+.role-reason { color: var(--muted); font-size: 0.8rem; }
+.badge { background: var(--accent); color: var(--on-accent); border-radius: 999px; padding: 0 0.45rem; font-size: 0.75rem; font-weight: 600; }
+
+.review-list { padding-left: 1.4rem; display: grid; gap: 1rem; max-width: 60rem; }
+.review-item { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.75rem 1rem; }
+.review-item.decided { opacity: 0.55; }
+.review-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+.review-side p { margin: 0.15rem 0; }
+.evidence { list-style: none; padding: 0; margin: 0.4rem 0; font-size: 0.9rem; }
+.evidence .for { color: var(--text); }
+.evidence .against { color: var(--muted); }
+.review-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+button.secondary { background: var(--surface); color: var(--accent); border-color: var(--control); }
+@media (max-width: 40rem) { .review-pair { grid-template-columns: 1fr; } }

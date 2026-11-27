@@ -40,6 +40,7 @@ import (
 	"vision/internal/embed"
 	"vision/internal/embedcheck"
 	"vision/internal/frontier"
+	"vision/internal/graph"
 	"vision/internal/ingest"
 	"vision/internal/moments"
 	"vision/internal/netgate"
@@ -47,6 +48,7 @@ import (
 	"vision/internal/politeness"
 	"vision/internal/resolver"
 	"vision/internal/robots"
+	"vision/internal/timeline"
 )
 
 const usage = `usage: crawler <command> [flags]
@@ -63,6 +65,8 @@ const usage = `usage: crawler <command> [flags]
   moments-eval [-file f.json]     score moment search on a hand-built test set
   moments-rewindow                rebuild moment windows from stored cues (after a window-size change)
   purge [-every 6h]               purge opted-out domains (repeating with -every)
+  candidates [-every 24h]         score possible duplicate works for review (ADR 0009)
+  timeline -q "topic" [-days 30]  print a topic's event timeline (VISION_EMBED_URL clusters by meaning)
   stats                           show counts`
 
 func main() {
@@ -174,7 +178,10 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 		"comma-separated Internet Archive collections")
 	batch := fs.Int("batch", 200, "routes per verification batch")
 	dur := fs.Duration("for", 0, "stop after this long (0 = until interrupted)")
-	every := fs.Duration("every", 0, "purge: repeat the sweep at this interval (0 = run once)")
+	topicQ := fs.String("q", "", "timeline: the topic")
+	days := fs.Int("days", 30, "timeline: look-back window in days")
+	join := fs.Float64("join", 0, "timeline: similarity needed to join an event (0 = default)")
+	every := fs.Duration("every", 0, "purge, candidates: repeat at this interval (0 = run once)")
 	evalFile := fs.String("file", "docs/eval/moments.json", "moments-eval: the test set")
 	audit := fs.Int("audit", 0, "embeds: re-check a random sample of this many playable embeds, report the pass rate, and exit")
 	fs.Parse(args)
@@ -330,6 +337,48 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 				log.Error("purge sweep failed; will retry", "err", err)
 			} else {
 				log.Info("purge sweep finished", "domains", domains, "routes_removed", routes)
+			}
+			if *every == 0 {
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(*every):
+			}
+		}
+	case "timeline":
+		var emb timeline.Embedder
+		if u := os.Getenv("VISION_EMBED_URL"); u != "" {
+			emb = embed.New(u)
+		}
+		tl, err := timeline.New(e.pool, emb).Build(ctx, *topicQ, timeline.Options{Days: *days, Join: *join})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%q: %d items in %d events (by meaning: %v)\n", tl.Query, tl.Items, len(tl.Events), tl.ByMeaning)
+		for _, ev := range tl.Events {
+			fmt.Printf("\n%s to %s  %s  [%d primary, %d commentary, %d corrections]\n", ev.Start.Format("Jan 2"), ev.End.Format("Jan 2"),
+				ev.Label, len(ev.Primary), len(ev.Commentary), len(ev.Corrections))
+			for _, group := range [][]timeline.Item{ev.Primary, ev.Commentary, ev.Corrections} {
+				for _, it := range group {
+					fmt.Printf("   %-10s %s  %s (%s)\n", it.Role, it.Published.Format("Jan 2"), it.Title, it.Domain)
+				}
+			}
+		}
+		return nil
+	case "candidates":
+		g := graph.New(e.pool)
+		for {
+			start := time.Now()
+			st, err := g.Generate(ctx)
+			if err != nil {
+				if *every == 0 || ctx.Err() != nil {
+					return err
+				}
+				log.Error("candidate generation failed; will retry", "err", err)
+			} else {
+				log.Info("candidates scored", "pairs", st.Pairs, "kept", st.Kept, "removed", st.Removed, "took", time.Since(start).Round(time.Second))
 			}
 			if *every == 0 {
 				return nil

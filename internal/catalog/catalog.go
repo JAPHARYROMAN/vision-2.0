@@ -89,14 +89,16 @@ type Commercial struct {
 
 // OpenRoute is an open-web availability route from the crawler's index.
 type OpenRoute struct {
-	ID           string `json:"id"`
-	Domain       string `json:"domain"`
-	PageURL      string `json:"pageUrl"`
-	EmbedURL     string `json:"embedUrl,omitempty"`
-	RelationType string `json:"relationType"`
-	AccessType   string `json:"accessType"`
-	PlaybackMode string `json:"playbackMode"`
-	Seek         string `json:"seekCapability"`
+	ID           string   `json:"id"`
+	Domain       string   `json:"domain"`
+	PageURL      string   `json:"pageUrl"`
+	EmbedURL     string   `json:"embedUrl,omitempty"`
+	RelationType string   `json:"relationType"`
+	AccessType   string   `json:"accessType"`
+	PlaybackMode string   `json:"playbackMode"`
+	Seek         string   `json:"seekCapability"`
+	AudioLangs   []string `json:"audioLangs,omitempty"`
+	SubLangs     []string `json:"subtitleLangs,omitempty"`
 }
 
 // Repo reads and writes the catalog tables.
@@ -130,6 +132,12 @@ func (r *Repo) Get(ctx context.Context, id string) (Work, error) {
 		return Work{}, ErrNotFound
 	}
 	w, err := scanWork(r.db.QueryRow(ctx, `SELECT `+workColumns+` FROM canonical_works WHERE id = $1`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		// A work merged into another (ADR 0009) answers as the survivor; the
+		// returned ID differs from the one asked for.
+		w, err = scanWork(r.db.QueryRow(ctx, `SELECT `+workColumns+` FROM canonical_works
+			WHERE id = (SELECT new_id FROM work_aliases WHERE old_id = $1)`, id))
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Work{}, ErrNotFound
 	}
@@ -343,7 +351,8 @@ func (r *Repo) LoadCommercial(ctx context.Context, workID, region string) (Comme
 // region (or globally). The table fills up from Phase 2's crawler onward.
 func (r *Repo) OpenWebRoutes(ctx context.Context, workID, region string) ([]OpenRoute, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT id::text, source_domain, page_url, COALESCE(embed_url, ''), relation_type, access_type, playback_mode, seek_capability
+		SELECT id::text, source_domain, page_url, COALESCE(embed_url, ''), relation_type, access_type, playback_mode, seek_capability,
+		       audio_langs, subtitle_langs
 		FROM availability_routes
 		WHERE work_id = $1 AND is_alive AND (regions @> ARRAY[$2]::text[] OR regions @> ARRAY['GLOBAL'])
 		ORDER BY (relation_type = 'FULL_WORK') DESC, (playback_mode = 'INLINE_SANDBOX') DESC, last_verified_at DESC
@@ -355,7 +364,7 @@ func (r *Repo) OpenWebRoutes(ctx context.Context, workID, region string) ([]Open
 	var out []OpenRoute
 	for rows.Next() {
 		var o OpenRoute
-		if err := rows.Scan(&o.ID, &o.Domain, &o.PageURL, &o.EmbedURL, &o.RelationType, &o.AccessType, &o.PlaybackMode, &o.Seek); err != nil {
+		if err := rows.Scan(&o.ID, &o.Domain, &o.PageURL, &o.EmbedURL, &o.RelationType, &o.AccessType, &o.PlaybackMode, &o.Seek, &o.AudioLangs, &o.SubLangs); err != nil {
 			return nil, err
 		}
 		out = append(out, o)

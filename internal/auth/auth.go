@@ -44,6 +44,10 @@ type Config struct {
 	// HTTPClient reaches the identity provider (discovery, keys, token
 	// exchange). The provider is operator-configured, not crawled.
 	HTTPClient *http.Client
+	// Admins may review candidate merges (ADR 0009). Each entry is the
+	// signed-in user's OIDC subject; an entry "issuer|subject" also pins the
+	// issuer.
+	Admins []string
 }
 
 // Service handles sign-in, sign-out and session lookup.
@@ -300,6 +304,24 @@ func (s *Service) User(r *http.Request) (string, error) {
 		s.db.Exec(r.Context(), `UPDATE sessions SET last_seen_at = $2 WHERE token_hash = $1`, hashToken(c.Value), s.now())
 	}
 	return userID, nil
+}
+
+// IsAdmin reports whether a signed-in user may review the canonical graph.
+func (s *Service) IsAdmin(ctx context.Context, userID string) bool {
+	if userID == "" || len(s.cfg.Admins) == 0 {
+		return false
+	}
+	var issuer, subject string
+	if err := s.db.QueryRow(ctx, `SELECT issuer, subject FROM users WHERE id = $1`, userID).Scan(&issuer, &subject); err != nil {
+		return false
+	}
+	for _, a := range s.cfg.Admins {
+		a = strings.TrimSpace(a)
+		if a != "" && (a == subject || a == issuer+"|"+subject) {
+			return true
+		}
+	}
+	return false
 }
 
 // SweepSessions deletes expired sessions.

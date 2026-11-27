@@ -58,6 +58,11 @@ type Route struct {
 	// everything else is "Open on host".
 	EmbedURL       string `json:"embedUrl,omitempty"`
 	SeekCapability string `json:"seekCapability,omitempty"`
+	// Open-web routes only: the route's id, and its audio and subtitle
+	// languages where known, for the route switcher (ADR 0009).
+	RouteID       string   `json:"routeId,omitempty"`
+	AudioLangs    []string `json:"audioLangs,omitempty"`
+	SubtitleLangs []string `json:"subtitleLangs,omitempty"`
 }
 
 // LayerStatus reports what one tier contributed.
@@ -288,6 +293,7 @@ func (r *Resolver) openWebLayer(ctx context.Context, work catalog.Work, region s
 		rt := Route{
 			Tier: TierOpenWeb, AccessType: o.AccessType, URL: o.PageURL, Domain: o.Domain,
 			PlaybackMode: o.PlaybackMode, RelationType: o.RelationType,
+			RouteID: o.ID, AudioLangs: o.AudioLangs, SubtitleLangs: o.SubLangs,
 		}
 		if o.PlaybackMode == "INLINE_SANDBOX" && strings.HasPrefix(o.EmbedURL, "https://") {
 			rt.EmbedURL, rt.SeekCapability = o.EmbedURL, o.Seek

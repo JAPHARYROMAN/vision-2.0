@@ -126,6 +126,12 @@ services:
       VISION_REDIS_URL: redis://redis:6379/0
       VISION_EMBED_URL: http://embeddings:80
 
+  # Scores possible duplicate works for the review queue once a day (ADR 0009).
+  # Never merges anything: merges wait for a reviewer.
+  graph:
+    <<: *vision
+    command: ["candidates", "-every", "24h"]
+
   # Development OpenID Connect provider for accounts (ADR 0008). In-memory,
   # with one static test account; see deploy/dex/config.yaml.
   dex:

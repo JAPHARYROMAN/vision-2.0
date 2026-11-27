@@ -145,6 +145,9 @@ type Topic struct {
 	Rules     rules.Rules `json:"rules"`
 	CreatedAt time.Time   `json:"createdAt"`
 	UpdatedAt time.Time   `json:"updatedAt"`
+	// LastViewedAt is when the topic's timeline was last opened: the
+	// catch-up checkpoint.
+	LastViewedAt *time.Time `json:"lastViewedAt,omitempty"`
 }
 
 func (t *Topic) clean() error {
@@ -181,7 +184,7 @@ func (s *Store) Topics(ctx context.Context, userID string) ([]Topic, error) {
 }
 
 func loadTopics(ctx context.Context, tx pgx.Tx) ([]Topic, error) {
-	rows, err := tx.Query(ctx, `SELECT id::text, name, query, search, rules, created_at, updated_at FROM saved_topics ORDER BY created_at DESC`)
+	rows, err := tx.Query(ctx, `SELECT id::text, name, query, search, rules, created_at, updated_at, last_viewed_at FROM saved_topics ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +193,7 @@ func loadTopics(ctx context.Context, tx pgx.Tx) ([]Topic, error) {
 	for rows.Next() {
 		var t Topic
 		var raw []byte
-		if err := rows.Scan(&t.ID, &t.Name, &t.Query, &t.Search, &raw, &t.CreatedAt, &t.UpdatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Query, &t.Search, &raw, &t.CreatedAt, &t.UpdatedAt, &t.LastViewedAt); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(raw, &t.Rules); err != nil {
@@ -243,12 +246,17 @@ func (s *Store) Topic(ctx context.Context, userID, id string) (Topic, error) {
 	return Topic{}, ErrNotFound
 }
 
-// DeleteTopic deletes a topic.
-func (s *Store) DeleteTopic(ctx context.Context, userID, id string) error {
-	return s.deleteOne(ctx, userID, `DELETE FROM saved_topics WHERE id = $1`, id)
+// TouchTopic moves a topic's catch-up checkpoint to now.
+func (s *Store) TouchTopic(ctx context.Context, userID, id string) error {
+	return s.execOne(ctx, userID, `UPDATE saved_topics SET last_viewed_at = NOW() WHERE id = $1`, id)
 }
 
-func (s *Store) deleteOne(ctx context.Context, userID, sql, id string) error {
+// DeleteTopic deletes a topic.
+func (s *Store) DeleteTopic(ctx context.Context, userID, id string) error {
+	return s.execOne(ctx, userID, `DELETE FROM saved_topics WHERE id = $1`, id)
+}
+
+func (s *Store) execOne(ctx context.Context, userID, sql, id string) error {
 	if !catalog.ValidID(id) {
 		return ErrNotFound
 	}
@@ -435,3 +443,6 @@ func deref(s *string) string {
 	}
 	return *s
 }
+
+// DB exposes the store's pool (vision_app), for tests.
+func (s *Store) DB() *pgxpool.Pool { return s.db }

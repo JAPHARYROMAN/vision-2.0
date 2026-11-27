@@ -161,7 +161,7 @@ func (s *Store) UpdateNote(ctx context.Context, userID, id, body string, startMs
 
 // DeleteNote deletes a note.
 func (s *Store) DeleteNote(ctx context.Context, userID, id string) error {
-	return s.deleteOne(ctx, userID, `DELETE FROM notes WHERE id = $1`, id)
+	return s.execOne(ctx, userID, `DELETE FROM notes WHERE id = $1`, id)
 }
 
 // ---------- account ----------

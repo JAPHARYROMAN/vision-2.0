@@ -8,7 +8,7 @@ A neutral, clearnet-only media index and universal availability resolver.
 
 ## Status
 
-Phases 0 to 5 of the build plan are done.
+Phases 0 to 6 of the build plan are done.
 
 | Piece | Where |
 |---|---|
@@ -39,6 +39,8 @@ Phases 0 to 5 of the build plan are done.
 | Intent engine rules: vetoes (sites, creators) and relaxable requirements (languages, kinds, years) with fallback bands | `internal/rules` |
 | Sign-in: OpenID Connect, authorization code + PKCE, server-side sessions | `internal/auth` |
 | Personal workspace with row-level security: rules, topics, queue, collections, timestamped notes, export, account deletion | `internal/workspace`, `web/static/workspace.js` |
+| Canonical graph: scored "possibly the same work" candidates, reviewed and undoable merges, aliases | `internal/graph`, `#/review` |
+| Topic timelines: events by meaning and date, primary sources vs commentary, catch-up since last visit | `internal/timeline`, `web/static/graph.js` |
 
 ## Development
 
@@ -90,7 +92,7 @@ export VISION_OIDC_CLIENT_ID="vision" VISION_OIDC_CLIENT_SECRET="vision-dev-clie
 export VISION_OIDC_REDIRECT_URL="http://127.0.0.1:8080/auth/callback"
 ```
 
-Then choose "Sign in" and use the test account in `deploy/dex/config.yaml`. The workspace (`#/me`) holds your rules, saved topics, queue, collections and notes, with JSON and Markdown export and account deletion. `vision_app` is a non-superuser role so row-level security applies; the server refuses to start with a role that bypasses it (ADR 0008).
+Then choose "Sign in" and use the test account in `deploy/dex/config.yaml`. To review candidate merges (`#/review`), list reviewers' OIDC subjects in `VISION_ADMIN_SUBJECTS`; the `graph` Compose service scores candidates daily, or run `go run ./cmd/crawler candidates` (ADR 0009). The workspace (`#/me`) holds your rules, saved topics, queue, collections and notes, with JSON and Markdown export and account deletion. `vision_app` is a non-superuser role so row-level security applies; the server refuses to start with a role that bypasses it (ADR 0008).
 
 API:
 

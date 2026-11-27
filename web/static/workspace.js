@@ -103,7 +103,8 @@ export function renderAccountArea(node, account, announce) {
     announce("Signed out.");
     location.assign("/");
   });
-  node.replaceChildren(el("a", { class: "account-link", href: "#/me" }, "Workspace"), out);
+  node.replaceChildren(el("a", { class: "account-link", href: "#/me" }, "Workspace"),
+    account.state.reviewer ? el("a", { class: "account-link", href: "#/review" }, "Review") : null, out);
 }
 
 // ---------- rules summary and fallback bands (search page) ----------
@@ -289,7 +290,8 @@ export async function showWorkspace(view, account, ctx) {
     for (const t of ts) {
       const del = el("button", { type: "button", class: "link-button" }, "Delete");
       del.addEventListener("click", async () => { await api.deleteTopic(t.id); announce("Topic deleted."); renderTopics(); });
-      list.append(el("li", {}, el("a", { href: `#/search/${encodeURIComponent(t.query)}` }, t.name),
+      list.append(el("li", {}, el("a", { href: `#/topic/${encodeURIComponent(t.id)}` }, t.name),
+        el("span", { class: "card-meta" }, " · "), el("a", { href: `#/search/${encodeURIComponent(t.query)}`, class: "card-meta" }, "search"),
         t.name !== t.query ? el("span", { class: "card-meta" }, ` “${t.query}”`) : null, " ", del));
     }
     topicsBox.replaceChildren(topicsBox.firstChild, ts.length ? list : el("p", { class: "message" }, "None yet. Use “Save this search as a topic” on any search."));

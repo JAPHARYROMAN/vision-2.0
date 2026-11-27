@@ -29,6 +29,12 @@ func (fakeAuth) Callback(w http.ResponseWriter, r *http.Request) {}
 func (fakeAuth) Logout(w http.ResponseWriter, r *http.Request)   { w.WriteHeader(http.StatusNoContent) }
 func (fakeAuth) User(r *http.Request) (string, error)            { return r.Header.Get("X-Test-User"), nil }
 func (fakeAuth) ClearSession(w http.ResponseWriter)              {}
+func (fakeAuth) IsAdmin(ctx context.Context, uid string) bool {
+	return uid == "admin-not-a-uuid" || adminUsers[uid]
+}
+
+// adminUsers marks test users as reviewers.
+var adminUsers = map[string]bool{}
 
 const wsDom = "api-workspace-test.example"
 

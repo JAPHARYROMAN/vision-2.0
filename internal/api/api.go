@@ -30,10 +30,12 @@ import (
 	"time"
 
 	"vision/internal/catalog"
+	"vision/internal/graph"
 	"vision/internal/moments"
 	"vision/internal/optout"
 	"vision/internal/resolver"
 	"vision/internal/rules"
+	"vision/internal/timeline"
 	"vision/internal/tmdb"
 	"vision/internal/workspace"
 )
@@ -72,6 +74,12 @@ type Config struct {
 	// with no workspace.
 	Auth      Auth
 	Workspace *workspace.Store
+	// Graph enables "possibly the same work" and the review queue; Timeline
+	// enables topic timelines (ADR 0009).
+	Graph    *graph.Store
+	Timeline *timeline.Builder
+	// Invalidate drops cached manifests for works whose routes changed.
+	Invalidate func(ctx context.Context, workIDs []string)
 }
 
 // Server is the HTTP handler.
@@ -108,6 +116,7 @@ func New(works Works, res Resolver, cfg Config, log *slog.Logger) *Server {
 	} else {
 		s.mux.HandleFunc("GET /api/v1/me", s.me)
 	}
+	s.routeGraph()
 	if cfg.OptOut != nil {
 		s.limiter = newRateLimiter(10, time.Minute)
 		s.mux.HandleFunc("POST /api/v1/optout", s.optOutRequest)

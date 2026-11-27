@@ -132,11 +132,12 @@ func (s *Store) Upsert(ctx context.Context, c Candidate) (Result, error) {
 		res          Result
 		existingWork string
 		existingType string
+		linkedBy     *string
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT r.id::text, r.work_id::text, w.work_type
+		SELECT r.id::text, r.work_id::text, w.work_type, r.linked_by
 		FROM availability_routes r JOIN canonical_works w ON w.id = r.work_id
-		WHERE r.page_url = $1 FOR UPDATE OF r`, c.PageURL).Scan(&res.RouteID, &existingWork, &existingType)
+		WHERE r.page_url = $1 FOR UPDATE OF r`, c.PageURL).Scan(&res.RouteID, &existingWork, &existingType, &linkedBy)
 	exists := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Result{}, err
@@ -145,9 +146,10 @@ func (s *Store) Upsert(ctx context.Context, c Candidate) (Result, error) {
 	switch {
 	case target != "":
 		res.WorkID, res.Linked = target, true
-	case exists && existingType != "WEB_VIDEO":
-		// Linked earlier on verified evidence; a page that later omits its
-		// identifiers keeps that link rather than flapping.
+	case exists && (existingType != "WEB_VIDEO" || linkedBy != nil):
+		// Linked earlier on verified evidence or by a reviewed merge (ADR
+		// 0009); a page that later omits its identifiers keeps that link
+		// rather than flapping, and does not rewrite the work it joined.
 		res.WorkID, res.Linked = existingWork, true
 		relation = ""
 	case exists:
@@ -196,10 +198,11 @@ func (s *Store) Upsert(ctx context.Context, c Candidate) (Result, error) {
 			    embed_checked_at = CASE WHEN embed_url IS DISTINCT FROM NULLIF($3, '') THEN NULL ELSE embed_checked_at END,
 			    embed_check_result = CASE WHEN embed_url IS DISTINCT FROM NULLIF($3, '') THEN NULL ELSE embed_check_result END,
 			    seek_capability = $7, regions = $8, is_alive = TRUE, consecutive_failures = 0,
-			    last_verified_at = NOW(), discovered_via = $9, caption_tracks = $10
+			    last_verified_at = NOW(), discovered_via = $9, caption_tracks = $10,
+			    linked_by = CASE WHEN $11 THEN 'VERIFIED_ID' ELSE linked_by END
 			WHERE id = $1`,
 			res.RouteID, res.WorkID, c.EmbedURL, relation, c.AccessType, playback,
-			SeekCapability(c.EmbedURL, c.PageURL), regions, c.Via, captions)
+			SeekCapability(c.EmbedURL, c.PageURL), regions, c.Via, captions, target != "")
 		if err != nil {
 			return Result{}, fmt.Errorf("ingest: update route: %w", err)
 		}
@@ -211,10 +214,10 @@ func (s *Store) Upsert(ctx context.Context, c Candidate) (Result, error) {
 	} else {
 		err = tx.QueryRow(ctx, `
 			INSERT INTO availability_routes (work_id, source_domain, page_url, embed_url, relation_type, access_type,
-			                                 playback_mode, seek_capability, regions, discovered_via, caption_tracks)
-			VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, $8, $9, $10, $11) RETURNING id::text`,
+			                                 playback_mode, seek_capability, regions, discovered_via, caption_tracks, linked_by)
+			VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, $8, $9, $10, $11, CASE WHEN $12 THEN 'VERIFIED_ID' END) RETURNING id::text`,
 			res.WorkID, domain, c.PageURL, c.EmbedURL, relation, c.AccessType, playback,
-			SeekCapability(c.EmbedURL, c.PageURL), regions, c.Via, captions).Scan(&res.RouteID)
+			SeekCapability(c.EmbedURL, c.PageURL), regions, c.Via, captions, target != "").Scan(&res.RouteID)
 		if err != nil {
 			return Result{}, fmt.Errorf("ingest: create route: %w", err)
 		}

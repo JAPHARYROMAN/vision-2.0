@@ -6,6 +6,7 @@ import { Queue } from "./queue.js";
 import { Shell } from "./shell.js";
 import { el, safeURL, typeLabel, message, timecode } from "./ui.js";
 import * as ws from "./workspace.js";
+import * as g from "./graph.js";
 
 const view = document.getElementById("view");
 const form = document.getElementById("search-form");
@@ -106,7 +107,8 @@ async function showSearch(q) {
   if (rulesInUse || account.signedIn) {
     nodes.push(el("div", { class: "search-bar" },
       rulesInUse ? el("p", { class: "rules-line" }, `Your rules: ${rulesInUse}. `, el("a", { href: "#/me" }, "Change")) : null,
-      ws.saveTopicButton(account, q, announce)));
+      ws.saveTopicButton(account, q, announce),
+      el("a", { href: `#/timeline/${encodeURIComponent(q)}` }, "See recent videos as a timeline")));
   }
 
   const titleResults = titles.status === "fulfilled" ? titles.value.results : [];
@@ -218,6 +220,9 @@ function showWork(id) {
   src.addEventListener("work", (e) => {
     currentWork = JSON.parse(e.data);
     renderWorkHeader(header, currentWork);
+    // A merged-away work answers as the work that absorbed it (ADR 0009).
+    if (currentWork.id !== id) history.replaceState(null, "", `#/work/${currentWork.id}`);
+    g.relatedSection(currentWork.id).then((sec) => { if (sec && document.contains(header)) header.after(sec); });
     const w = currentWork;
     const picker = ws.collectionPicker(account, () => {
       // Save the best route seen so far, else the title itself.
@@ -291,6 +296,7 @@ function queueItem(r) {
     embedUrl: embed,
     seek: r.seekCapability || "NONE",
     workId: currentWork ? currentWork.id : "",
+    label: g.routeLabel(r),
   };
 }
 
@@ -312,15 +318,19 @@ function renderRoutes(node, routes) {
         ? el("button", { type: "button", class: "route-main" },
             logo ? el("img", { src: logo, alt: "", width: 40, height: 40, referrerpolicy: "no-referrer" }) : el("span", { class: "nologo" }),
             el("span", { class: "route-name" }, name),
+            g.routeLabel(r) ? el("span", { class: "route-rel" }, g.routeLabel(r)) : null,
             el("span", { class: "route-how" }, `Play here · from ${r.domain}`))
         : el("a", { class: "route-main", href: item.url, target: "_blank", rel: "noopener noreferrer" },
             logo ? el("img", { src: logo, alt: "", width: 40, height: 40, referrerpolicy: "no-referrer" }) : el("span", { class: "nologo" }),
             el("span", { class: "route-name" }, name),
+            g.routeLabel(r) ? el("span", { class: "route-rel" }, g.routeLabel(r)) : null,
             el("span", { class: "route-how" }, `Open on ${r.domain} (new tab)`));
       if (inline) {
         primary.addEventListener("click", () => {
           queue.setCurrent(queue.add(item));
-          shell.open(item, { opener: primary });
+          // Every inline route of this work is offered as a source switch.
+          const alternatives = routes.map(queueItem).filter((x) => x && x.embedUrl);
+          shell.open(item, { opener: primary, alternatives });
         });
       }
 
@@ -391,6 +401,21 @@ function route() {
   const hash = location.hash || "#/";
   const work = hash.match(/^#\/work\/([0-9a-fA-F-]{36})$/);
   if (work) return showWork(work[1]);
+  const tlq = hash.match(/^#\/timeline\/(.+)$/);
+  if (tlq) {
+    if (activeStream) activeStream.close();
+    return g.showTimeline(view, decodeURIComponent(tlq[1]), { shell, announce });
+  }
+  const topic = hash.match(/^#\/topic\/([0-9a-fA-F-]{36})$/);
+  if (topic) {
+    if (activeStream) activeStream.close();
+    return g.showTopicTimeline(view, topic[1], { shell, announce });
+  }
+  const review = hash.match(/^#\/review(?:\/(\d+))?$/);
+  if (review) {
+    if (activeStream) activeStream.close();
+    return g.showReview(view, account, announce, Number(review[1] || 0));
+  }
   if (hash === "#/me") {
     if (activeStream) activeStream.close();
     return ws.showWorkspace(view, account, { announce, queue, shell });

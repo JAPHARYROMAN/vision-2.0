@@ -43,6 +43,7 @@ type Auth interface {
 	Logout(w http.ResponseWriter, r *http.Request)
 	User(r *http.Request) (string, error)
 	ClearSession(w http.ResponseWriter)
+	IsAdmin(ctx context.Context, userID string) bool
 }
 
 func (s *Server) routeWorkspace() {
@@ -191,7 +192,8 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"signedIn": true, "accounts": true, "profile": p})
+	writeJSON(w, http.StatusOK, map[string]any{"signedIn": true, "accounts": true, "profile": p,
+		"reviewer": s.cfg.Graph != nil && s.cfg.Auth.IsAdmin(r.Context(), uid)})
 }
 
 func (s *Server) putRules(w http.ResponseWriter, r *http.Request, uid string) {

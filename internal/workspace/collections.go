@@ -157,7 +157,7 @@ func (s *Store) RenameCollection(ctx context.Context, userID, id, name string) e
 
 // DeleteCollection deletes a collection and its items (not the queue).
 func (s *Store) DeleteCollection(ctx context.Context, userID, id string) error {
-	return s.deleteOne(ctx, userID, `DELETE FROM collections WHERE id = $1 AND kind = 'COLLECTION'`, id)
+	return s.execOne(ctx, userID, `DELETE FROM collections WHERE id = $1 AND kind = 'COLLECTION'`, id)
 }
 
 // Collection returns one collection with its items, each re-resolved to a

@@ -50,11 +50,13 @@ export class Shell {
   get isOpen() { return this.item !== null; }
 
   // open plays a queue item inline. start is in seconds.
-  open(item, { start = 0, opener = document.activeElement } = {}) {
+  // alternatives lists other inline routes of the same work for "Switch source".
+  open(item, { start = 0, opener = document.activeElement, alternatives = [] } = {}) {
     const adapter = adapterFor(item.embedUrl, item.seek);
     if (!adapter) return false;
     this.close({ restoreFocus: false });
     this.item = item;
+    this.alternatives = alternatives.filter((a) => a && a.embedUrl && adapterFor(a.embedUrl, a.seek));
     this.adapter = adapter;
     this.time = start;
     this.playing = false;
@@ -127,10 +129,30 @@ export class Shell {
       el("a", { class: "skip-player", href: "#shell-controls-anchor" }, "Skip past player"),
       el("span", { id: "shell-controls-anchor", tabindex: "-1" }),
       controls,
+      this.switcher(),
       this.extras ? this.extras(item, () => this.time) : null,
       help,
     );
     this.root.hidden = false;
+  }
+
+  // switcher offers the work's other playable sources (mirrors, editions,
+  // dubs), continuing from the current time where the new player can seek.
+  switcher() {
+    const others = (this.alternatives || []).filter((a) => a.embedUrl !== this.item.embedUrl);
+    if (!others.length) return null;
+    const sel = el("select", { id: "shell-source", "aria-label": "Switch source" },
+      el("option", { value: "" }, `Playing from ${this.item.domain}${this.item.label ? " · " + this.item.label : ""}`),
+      ...others.map((a, i) => el("option", { value: String(i) }, `Switch to ${a.domain}${a.label ? " · " + a.label : ""}`)));
+    sel.addEventListener("change", () => {
+      const next = others[Number(sel.value)];
+      if (!next) return;
+      const at = Math.floor(this.time);
+      const all = this.alternatives;
+      this.open(next, { start: at, opener: this.returnFocus, alternatives: all });
+      this.announce(`Switched to ${next.domain}${at ? ` at ${Math.floor(at / 60)}:${String(at % 60).padStart(2, "0")}` : ""}.`);
+    });
+    return el("div", { class: "shell-switch" }, el("label", { for: "shell-source", class: "visually-hidden" }, "Switch source"), sel);
   }
 
   send(message) {

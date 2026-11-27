@@ -58,6 +58,20 @@ The Phase 4 exit criterion, a spoken-phrase query finding the right moment, is m
 
 **GPU, 27 November 2026.** Caption fetching produces new windows at about 145 a second, faster than CPU embedding (26 a second) can keep up with. The embeddings service now runs the CUDA build of Text Embeddings Inference on the development machine's RTX 4060 (`deploy/docker-compose.yml`; `deploy/docker-compose.cpu.yml` restores the CPU build where there is no NVIDIA GPU). Its vectors match the CPU build's (cosine similarity 0.99999 or higher on a reference set), so existing vectors stay valid. With the GPU, the database's HNSW inserts became the bottleneck, so the worker now runs four embedding loops, each claiming its own batch with `FOR UPDATE SKIP LOCKED`. Measured: about 307 windows a second, with the GPU at about 17% and Postgres at about 370% CPU; the embeddings container dropped from about 1,800% CPU to under 1%.
 
+**Live result, 27 November 2026.** `crawler moments-eval` on the live index once every eval video's windows were embedded (278,016 of 1,529,353 windows embedded at the time):
+
+| Set | Category | n | Text only, top 10 | Hybrid top 1 | Hybrid top 10 | Hybrid MRR |
+|---|---|---|---|---|---|---|
+| Main | Exact phrase | 10 | 100% | 90% | 100% | 0.95 |
+| Main | Paraphrase | 10 | 0% | 50% | 80% | 0.55 |
+| Main | Cross-language | 8 | 0% | 12% | 12% | 0.12 |
+| Main | All | 28 | 36% | 54% | 68% | 0.57 |
+| Held-out | Paraphrase | 8 | 0% | 38% | 100% | 0.59 |
+| Held-out | Cross-language | 10 | 0% | 10% | 10% | 0.10 |
+| Held-out | All | 18 | 0% | 22% | 50% | 0.32 |
+
+Paraphrase improved on Phase 4 (70% to 80% in the top 10; 100% on the held-out set), but cross-language fell (25% to 12%), so the experiment's gain did not carry over. Exact search over the live vectors explains why: most cross-language targets have 23 to 664 other videos with a closer window, while paraphrase targets mostly have 0 to 10. The model's same-language bias barely shows on a 116-video corpus and dominates on a large one. The HNSW index, the cut-off and the fusion are not the cause. The fix to try next is a multilingual cross-encoder reranker over the fused candidates, now affordable on the GPU, plus a larger candidate pool for queries whose best semantic matches are all in the query's own language.
+
 ## Consequences and next steps
 
 - A multilingual cross-encoder reranker over the top 50 candidates would likely help cross-language queries most, but costs seconds per query on CPU; worth measuring once there is a GPU or a smaller reranker.

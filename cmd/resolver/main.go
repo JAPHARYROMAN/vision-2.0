@@ -22,6 +22,8 @@
 //	VISION_OIDC_CLIENT_SECRET  client secret
 //	VISION_OIDC_REDIRECT_URL   exact callback URL, e.g. https://vision.example/auth/callback
 //	VISION_INSECURE_COOKIES    "1" drops the Secure cookie flag, for plain-HTTP development only
+//	VISION_ADMIN_SUBJECTS      comma-separated OIDC subjects ("subject" or "issuer|subject") who may
+//	                           review candidate merges (ADR 0009)
 package main
 
 import (
@@ -45,11 +47,13 @@ import (
 	"vision/internal/domainpolicy"
 	"vision/internal/embed"
 	"vision/internal/frontier"
+	"vision/internal/graph"
 	"vision/internal/ingest"
 	"vision/internal/moments"
 	"vision/internal/netgate"
 	"vision/internal/optout"
 	"vision/internal/resolver"
+	"vision/internal/timeline"
 	"vision/internal/tmdb"
 	"vision/internal/workspace"
 	"vision/web"
@@ -177,12 +181,17 @@ func serve(ctx context.Context, log *slog.Logger) error {
 			}
 		}
 	}
-	apiCfg := api.Config{DefaultRegion: region, Static: web.Static(), OptOut: optOut, Moments: moments.NewStore(pool)}
+	apiCfg := api.Config{DefaultRegion: region, Static: web.Static(), OptOut: optOut, Moments: moments.NewStore(pool),
+		Graph: graph.New(pool), Invalidate: optOut.Invalidate}
+	var timelineEmb timeline.Embedder
 	if u := env("VISION_EMBED_URL", ""); u != "" {
-		apiCfg.Embedder = embed.New(u) // semantic moment search
+		client := embed.New(u)
+		apiCfg.Embedder = client // semantic moment search
+		timelineEmb = client     // timelines cluster by meaning
 	} else {
-		log.Warn("VISION_EMBED_URL not set; moment search is text-only")
+		log.Warn("VISION_EMBED_URL not set; moment search is text-only and timelines cluster by title words")
 	}
+	apiCfg.Timeline = timeline.New(pool, timelineEmb)
 	if err := configureAccounts(ctx, pool, &apiCfg, log); err != nil {
 		return err
 	}
@@ -279,6 +288,7 @@ func configureAccounts(ctx context.Context, owner *pgxpool.Pool, cfg *api.Config
 		ClientSecret:    env("VISION_OIDC_CLIENT_SECRET", ""),
 		RedirectURL:     env("VISION_OIDC_REDIRECT_URL", ""),
 		InsecureCookies: env("VISION_INSECURE_COOKIES", "") == "1",
+		Admins:          strings.Split(env("VISION_ADMIN_SUBJECTS", ""), ","),
 	}, log)
 	if err != nil {
 		appPool.Close()
