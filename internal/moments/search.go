@@ -268,6 +268,13 @@ func (s *Store) Search(ctx context.Context, q string, emb QueryEmbedder, o Searc
 	if err != nil {
 		return nil, semantic, err
 	}
+	return finish(hits, picked, score), semantic, nil
+}
+
+// finish sets each hit's score and match kind from its candidate, then drops
+// hits whose route vanished between ranking and hydration. Scores are set
+// first because hits[i] belongs to picked[i] only until something is dropped.
+func finish(hits []Hit, picked []*candidate, score func(*candidate) float64) []Hit {
 	for i, c := range picked {
 		hits[i].Score = score(c)
 		switch {
@@ -279,7 +286,13 @@ func (s *Store) Search(ctx context.Context, q string, emb QueryEmbedder, o Searc
 			hits[i].MatchedBy = "meaning"
 		}
 	}
-	return hits, semantic, nil
+	out := hits[:0]
+	for _, h := range hits {
+		if h.PageURL != "" {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // rerankList reorders the first RerankTop fused candidates by cross-encoder
@@ -308,7 +321,8 @@ func rerankList(ctx context.Context, r Reranker, q string, list []*candidate) []
 }
 
 // hydrateAll adds work, route, exact timestamp and snippet to every picked
-// window in three batched queries, whatever the number of hits.
+// window in three batched queries, whatever the number of hits. hits[i]
+// belongs to picked[i]; a hit whose route has vanished has no PageURL.
 func (s *Store) hydrateAll(ctx context.Context, picked []*candidate, q string) ([]Hit, error) {
 	hits := make([]Hit, len(picked))
 	if len(picked) == 0 {
@@ -423,14 +437,7 @@ func (s *Store) hydrateAll(ctx context.Context, picked []*candidate, q string) (
 		}
 		h.DeepLink = DeepLink(h.PageURL, h.StartMs/1000)
 	}
-	// Drop hits whose route vanished between ranking and hydration.
-	out := hits[:0]
-	for _, h := range hits {
-		if h.PageURL != "" {
-			out = append(out, h)
-		}
-	}
-	return out, nil
+	return hits, nil
 }
 
 var (

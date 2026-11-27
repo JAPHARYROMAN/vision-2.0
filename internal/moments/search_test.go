@@ -309,3 +309,34 @@ func TestSearchReranks(t *testing.T) {
 		t.Fatalf("failing reranker must fall back to fused results: %+v", hits)
 	}
 }
+
+// A route that vanishes between ranking and hydration is dropped without
+// shifting the other hits' scores or match kinds (it used to index past the
+// shortened slice).
+func TestSearchDropsVanishedRoute(t *testing.T) {
+	s, ing, _ := setup(t)
+	ctx := context.Background()
+	a, _ := ing.Upsert(ctx, ingest.Candidate{PageURL: "https://" + dom + "/videos/watch/a", Title: "A", Via: ingest.ViaPeerTube})
+	b, _ := ing.Upsert(ctx, ingest.Candidate{PageURL: "https://" + dom + "/videos/watch/b", Title: "B", Via: ingest.ViaPeerTube})
+	for _, r := range []ingest.Result{a, b} {
+		s.SaveTrack(ctx, r.RouteID, Track{Kind: "VTT_CAPTION", Lang: "en", Cues: []captions.Cue{{StartMs: 1000, EndMs: 3000, Text: "lava flows"}}})
+	}
+	picked := []*candidate{
+		{id: "1", routeID: a.RouteID, lang: "en", startMs: 0, endMs: 15000, lexRank: 1, text: "lava flows"},
+		{id: "2", routeID: "00000000-0000-0000-0000-000000000000", lang: "en", startMs: 0, endMs: 15000, semRank: 1, text: "gone"},
+		{id: "3", routeID: b.RouteID, lang: "en", startMs: 0, endMs: 15000, semRank: 2, text: "lava flows"},
+	}
+	hits, err := s.hydrateAll(ctx, picked, "lava")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 3 || hits[1].PageURL != "" {
+		t.Fatalf("hydrateAll must stay aligned with picked: %+v", hits)
+	}
+	scores := map[string]float64{"1": 0.9, "2": 0.5, "3": 0.1}
+	out := finish(hits, picked, func(c *candidate) float64 { return scores[c.id] })
+	if len(out) != 2 || out[0].Title != "A" || out[0].Score != 0.9 || out[0].MatchedBy != "text" ||
+		out[1].Title != "B" || out[1].Score != 0.1 || out[1].MatchedBy != "meaning" {
+		t.Fatalf("finish: %+v", out)
+	}
+}
