@@ -35,7 +35,8 @@ func TestPeerTubeVideosFiltersAndPaginates(t *testing.T) {
 		}
 		fmt.Fprintf(w, `{"total": 150, "data": [
 		  {"uuid":"u1","name":"Public talk","duration":600,"url":"%[1]s/videos/watch/u1","embedPath":"/videos/embed/s1",
-		   "previewPath":"/p1.jpg","isLocal":true,"privacy":{"id":1},"licence":{"id":7},"language":{"id":"EN"},"nsfw":false},
+		   "previewPath":"/p1.jpg","isLocal":true,"privacy":{"id":1},"licence":{"id":7},"language":{"id":"EN"},"nsfw":false,
+		   "channel":{"name":"science_talks","host":"tube.example","displayName":"Science Talks"}},
 		  {"uuid":"u2","name":"Live now","isLive":true,"isLocal":true,"privacy":{"id":1}},
 		  {"uuid":"u3","name":"Unlisted","isLocal":true,"privacy":{"id":2}},
 		  {"uuid":"u4","name":"Remote","isLocal":false,"privacy":{"id":1}},
@@ -54,7 +55,8 @@ func TestPeerTubeVideosFiltersAndPaginates(t *testing.T) {
 	}
 	c := cands[0]
 	if c.PageURL != base+"/videos/watch/u1" || c.EmbedURL != base+"/videos/embed/s1" || c.AccessType != ingest.AccessPublicDomain ||
-		c.Language != "en" || c.ThumbnailURL != base+"/p1.jpg" || c.Via != ingest.ViaPeerTube {
+		c.Language != "en" || c.ThumbnailURL != base+"/p1.jpg" || c.Via != ingest.ViaPeerTube ||
+		c.Creator != "science_talks@tube.example" || c.CreatorName != "Science Talks" {
 		t.Fatalf("candidate = %+v", c)
 	}
 	if cands[1].PageURL != base+"/videos/watch/u5" || cands[1].AccessType != ingest.AccessCreatorDirect || *cands[1].FamilyFriendly {

@@ -4,6 +4,8 @@
 
 import { Queue } from "./queue.js";
 import { Shell } from "./shell.js";
+import { el, safeURL, typeLabel, message, timecode } from "./ui.js";
+import * as ws from "./workspace.js";
 
 const view = document.getElementById("view");
 const form = document.getElementById("search-form");
@@ -47,45 +49,16 @@ function announce(text) {
 
 const queue = new Queue();
 const shell = new Shell(document.getElementById("shell"), queue, announce);
+const account = new ws.Account();
+shell.extras = ws.shellNoteControl(account, announce);
+queue.addEventListener("error", (e) => announce(`Could not update your queue: ${e.detail.message}`));
 
 // ---------- helpers ----------
-
-function el(tag, attrs, ...children) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v === undefined || v === null || v === false) continue;
-    if (k === "class") node.className = v;
-    else node.setAttribute(k, v);
-  }
-  for (const c of children) {
-    if (c === null || c === undefined) continue;
-    node.append(c instanceof Node ? c : document.createTextNode(String(c)));
-  }
-  return node;
-}
-
-// Only http(s) URLs may become links or images.
-function safeURL(raw) {
-  if (typeof raw !== "string" || raw === "") return null;
-  try {
-    const u = new URL(raw, location.href);
-    return u.protocol === "https:" || u.protocol === "http:" ? u.href : null;
-  } catch {
-    return null;
-  }
-}
-
-function typeLabel(type) {
-  return { SERIES: "Series", MOVIE: "Film", EPISODE: "Episode", WEB_VIDEO: "Video" }[type] || "";
-}
 
 function setView(...nodes) {
   view.replaceChildren(...nodes);
 }
 
-function message(text) {
-  return el("p", { class: "message" }, text);
-}
 
 function region() {
   const r = (regionInput.value || "").trim().toUpperCase();
@@ -129,8 +102,32 @@ async function showSearch(q) {
   ]);
   const nodes = [el("h1", { class: "visually-hidden" }, `Results for ${q}`)];
 
+  const rulesInUse = titles.status === "fulfilled" ? ws.rulesSummary(titles.value.rules || {}) : "";
+  if (rulesInUse || account.signedIn) {
+    nodes.push(el("div", { class: "search-bar" },
+      rulesInUse ? el("p", { class: "rules-line" }, `Your rules: ${rulesInUse}. `, el("a", { href: "#/me" }, "Change")) : null,
+      ws.saveTopicButton(account, q, announce)));
+  }
+
   const titleResults = titles.status === "fulfilled" ? titles.value.results : [];
-  if (titleResults.length) {
+  if (titleResults.length) nodes.push(el("h2", { class: "section-title" }, "Titles"), renderTitles(titleResults));
+  if (titles.status === "fulfilled") nodes.push(...ws.fallbackSection(titles.value.fallback, renderTitles));
+
+  const momentResults = moments.status === "fulfilled" ? moments.value.results : [];
+  if (momentResults.length) {
+    nodes.push(el("h2", { class: "section-title" }, "Moments inside videos"), renderMoments(momentResults));
+  }
+  if (moments.status === "fulfilled") nodes.push(...ws.fallbackSection(moments.value.fallback, renderMoments));
+
+  const hasBands = nodes.some((n) => n.classList && n.classList.contains("fallback"));
+  if (!titleResults.length && !momentResults.length && !hasBands) {
+    const failed = titles.status === "rejected" && moments.status === "rejected";
+    nodes.push(message(failed ? titles.reason.message : `Nothing matches “${q}”${rulesInUse ? " with your rules" : ""}.`));
+  }
+  setView(...nodes);
+}
+
+function renderTitles(titleResults) {
     const list = el("ul", { class: "grid" });
     for (const w of titleResults) {
       const poster = safeURL(w.posterUrl);
@@ -144,30 +141,10 @@ async function showSearch(q) {
         ),
       );
     }
-    nodes.push(el("h2", { class: "section-title" }, "Titles"), list);
-  }
-
-  const momentResults = moments.status === "fulfilled" ? moments.value.results : [];
-  if (momentResults.length) {
-    nodes.push(el("h2", { class: "section-title" }, "Moments inside videos"), renderMoments(momentResults));
-  }
-
-  if (nodes.length === 1) {
-    const failed = titles.status === "rejected" && moments.status === "rejected";
-    setView(message(failed ? titles.reason.message : `Nothing matches “${q}”.`));
-    return;
-  }
-  setView(...nodes);
+    return list;
 }
 
 // ---------- moments ----------
-
-function timecode(ms) {
-  const t = Math.floor(ms / 1000);
-  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
-  const mm = h ? String(m).padStart(2, "0") : String(m);
-  return (h ? `${h}:` : "") + `${mm}:${String(s).padStart(2, "0")}`;
-}
 
 // snippetNodes turns "\u0002match\u0003" markers into <mark> elements without HTML parsing.
 function snippetNodes(text) {
@@ -241,6 +218,15 @@ function showWork(id) {
   src.addEventListener("work", (e) => {
     currentWork = JSON.parse(e.data);
     renderWorkHeader(header, currentWork);
+    const w = currentWork;
+    const picker = ws.collectionPicker(account, () => {
+      // Save the best route seen so far, else the title itself.
+      const best = routes.find((r) => r.embedUrl) || routes.find((r) => r.relationType === "FULL_WORK") || routes[0];
+      return best && safeURL(best.url) ? { workId: w.id, pageUrl: best.url, title: w.title } : { workId: w.id, title: w.title };
+    }, announce);
+    if (picker) header.querySelector(".work-text").append(picker);
+    const notes = ws.notesPanel(account, w.id, w.title, announce);
+    if (notes) view.append(notes);
   });
   src.addEventListener("layer", (e) => {
     const layer = JSON.parse(e.data);
@@ -385,6 +371,7 @@ function renderQueue() {
     clear.addEventListener("click", () => { queue.clear(); announce("Queue cleared."); });
     body.append(clear);
   }
+  document.querySelector(".queue-note").textContent = queue.signedIn ? "Saved to your account." : "Saved in this browser.";
   panel.hidden = false;
 }
 
@@ -404,6 +391,13 @@ function route() {
   const hash = location.hash || "#/";
   const work = hash.match(/^#\/work\/([0-9a-fA-F-]{36})$/);
   if (work) return showWork(work[1]);
+  if (hash === "#/me") {
+    if (activeStream) activeStream.close();
+    return ws.showWorkspace(view, account, { announce, queue, shell });
+  }
+  if (hash === "#/deleted") {
+    return setView(message("Your account and everything in it has been deleted. Search and playback still work without an account."));
+  }
   const search = hash.match(/^#\/search\/(.*)$/);
   if (activeStream) activeStream.close();
   attribution.textContent = "";
@@ -420,4 +414,16 @@ form.addEventListener("submit", (e) => {
 window.addEventListener("hashchange", route);
 initRegion();
 renderQueue();
-route();
+
+// Sign-in state first, so searches and the queue reflect the account.
+account.load().then(async () => {
+  ws.renderAccountArea(document.getElementById("account"), account, announce);
+  if (account.signedIn) {
+    try {
+      const moved = await queue.useRemote(ws.remoteQueue);
+      if (moved) announce(`Moved ${moved} queued item${moved > 1 ? "s" : ""} from this browser into your account.`);
+    } catch (err) {
+      announce(`Your account queue could not be loaded: ${err.message}`);
+    }
+  }
+}).finally(route);

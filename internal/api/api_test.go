@@ -17,14 +17,19 @@ import (
 	"vision/internal/moments"
 	"vision/internal/optout"
 	"vision/internal/resolver"
+	"vision/internal/rules"
 )
 
 const id = "0b2f8a6c-1d2e-4f3a-9b8c-7d6e5f4a3b2c"
 
-type fakeWorks struct{ lastLimit int }
+type fakeWorks struct {
+	lastLimit int
+	rules     []rules.Rules // every rule set searched with, in order
+}
 
-func (f *fakeWorks) Search(_ context.Context, q string, limit int) ([]catalog.Work, error) {
+func (f *fakeWorks) SearchRules(_ context.Context, q string, limit int, r rules.Rules) ([]catalog.Work, error) {
 	f.lastLimit = limit
+	f.rules = append(f.rules, r)
 	if q == "boom" {
 		return nil, errors.New("db down")
 	}

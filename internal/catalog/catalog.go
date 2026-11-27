@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"vision/internal/rules"
 	"vision/internal/tmdb"
 )
 
@@ -141,6 +142,12 @@ func (r *Repo) Get(ctx context.Context, id string) (Work, error) {
 // Search finds works by title: substring matches first, then fuzzy trigram
 // matches, ranked by similarity and popularity.
 func (r *Repo) Search(ctx context.Context, q string, limit int) ([]Work, error) {
+	return r.SearchRules(ctx, q, limit, rules.Rules{})
+}
+
+// SearchRules is Search with the intent engine's rules applied in SQL, before
+// ranking (internal/rules).
+func (r *Repo) SearchRules(ctx context.Context, q string, limit int, rs rules.Rules) ([]Work, error) {
 	q = strings.TrimSpace(q)
 	if q == "" {
 		return nil, nil
@@ -153,15 +160,17 @@ func (r *Repo) Search(ctx context.Context, q string, limit int) ([]Work, error) 
 	}
 	lq := strings.ToLower(q)
 	like := "%" + escapeLike(lq) + "%"
+	a := rules.NewArgs(like, lq, limit)
 	rows, err := r.db.Query(ctx, `
 		SELECT `+workColumns+`
-		FROM canonical_works
-		WHERE lower(title) LIKE $1 OR lower(title) % $2
+		FROM canonical_works w
+		WHERE (lower(title) LIKE $1 OR lower(title) % $2)
+		  AND `+rules.WorkFilter(rs, a, "w", "")+`
 		ORDER BY (lower(title) = $2) DESC,
 		         (lower(title) LIKE $1) DESC,
 		         similarity(lower(title), $2) DESC,
 		         popularity DESC
-		LIMIT $3`, like, lq, limit)
+		LIMIT $3`, a.Values...)
 	if err != nil {
 		return nil, fmt.Errorf("catalog: search: %w", err)
 	}

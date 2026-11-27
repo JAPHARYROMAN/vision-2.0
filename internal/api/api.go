@@ -1,11 +1,18 @@
 // Package api serves VISION's HTTP API and the bundled web app.
 //
-//	GET /api/v1/search?q=...&limit=20      title search
+//	GET /api/v1/search?q=...&limit=20      title search (with rules; see below)
 //	GET /api/v1/works/{id}                 one work
 //	GET /api/v1/resolve/{id}?region=XX     availability manifest (JSON), or
 //	                                       tier-by-tier Server-Sent Events when
 //	                                       the request accepts text/event-stream
+//	GET /api/v1/moments?q=...&region=XX    moment search (with rules)
 //	GET /healthz                           liveness
+//
+// Searches and resolution accept ad-hoc rules (block_domain, block_creator,
+// lang, type, year_from, year_to; see internal/rules). For a signed-in user
+// their saved rules apply too: vetoes are unioned, never lifted. When strict
+// results are sparse, "fallback" holds bands that each relax one named
+// requirement. Accounts and the workspace are in workspace.go.
 package api
 
 import (
@@ -26,12 +33,14 @@ import (
 	"vision/internal/moments"
 	"vision/internal/optout"
 	"vision/internal/resolver"
+	"vision/internal/rules"
 	"vision/internal/tmdb"
+	"vision/internal/workspace"
 )
 
 // Works is the catalog read side the API needs.
 type Works interface {
-	Search(ctx context.Context, q string, limit int) ([]catalog.Work, error)
+	SearchRules(ctx context.Context, q string, limit int, r rules.Rules) ([]catalog.Work, error)
 	Get(ctx context.Context, id string) (catalog.Work, error)
 }
 
@@ -59,6 +68,10 @@ type Config struct {
 	Moments       Moments
 	// Embedder embeds queries for semantic moment search; nil means lexical only.
 	Embedder moments.QueryEmbedder
+	// Auth and Workspace enable accounts; both nil keeps VISION login-free
+	// with no workspace.
+	Auth      Auth
+	Workspace *workspace.Store
 }
 
 // Server is the HTTP handler.
@@ -89,6 +102,11 @@ func New(works Works, res Resolver, cfg Config, log *slog.Logger) *Server {
 	s.mux.HandleFunc("GET /api/v1/resolve/{id}", s.resolve)
 	if cfg.Moments != nil {
 		s.mux.HandleFunc("GET /api/v1/moments", s.moments)
+	}
+	if cfg.Auth != nil && cfg.Workspace != nil {
+		s.routeWorkspace()
+	} else {
+		s.mux.HandleFunc("GET /api/v1/me", s.me)
 	}
 	if cfg.OptOut != nil {
 		s.limiter = newRateLimiter(10, time.Minute)
@@ -170,10 +188,23 @@ func (s *Server) moments(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "region must be an ISO 3166-1 alpha-2 code, such as US or TZ")
 		return
 	}
+	rs, ok := s.requestRules(w, r)
+	if !ok {
+		return
+	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	hits, semantic, err := s.cfg.Moments.Search(ctx, q, s.cfg.Embedder, moments.SearchOptions{Region: region, Limit: limit})
+	var emb moments.QueryEmbedder
+	if s.cfg.Embedder != nil {
+		emb = &memoEmbedder{inner: s.cfg.Embedder}
+	}
+	semantic := false
+	hits, bands, err := rules.WithFallback(rs, func(x rules.Rules) ([]moments.Hit, error) {
+		h, sem, err := s.cfg.Moments.Search(ctx, q, emb, moments.SearchOptions{Region: region, Limit: limit, Rules: x})
+		semantic = semantic || sem
+		return h, err
+	}, func(h moments.Hit) string { return h.RouteID + "@" + strconv.Itoa(h.StartMs) })
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -181,7 +212,10 @@ func (s *Server) moments(w http.ResponseWriter, r *http.Request) {
 	if hits == nil {
 		hits = []moments.Hit{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"results": hits, "semantic": semantic})
+	if s.cfg.Auth != nil {
+		w.Header().Set("Cache-Control", "private, no-store") // may reflect saved rules
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": hits, "semantic": semantic, "fallback": orEmpty(bands), "rules": rs})
 }
 
 // ---------- opt-out registry ----------
@@ -297,17 +331,27 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing q")
 		return
 	}
+	rs, ok := s.requestRules(w, r)
+	if !ok {
+		return
+	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	works, err := s.works.Search(r.Context(), q, limit)
+	works, bands, err := rules.WithFallback(rs, func(x rules.Rules) ([]workDTO, error) {
+		ws, err := s.works.SearchRules(r.Context(), q, limit, x)
+		out := make([]workDTO, 0, len(ws))
+		for _, wk := range ws {
+			out = append(out, toDTO(wk))
+		}
+		return out, err
+	}, func(d workDTO) string { return d.ID })
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	out := make([]workDTO, 0, len(works))
-	for _, wk := range works {
-		out = append(out, toDTO(wk))
+	if s.cfg.Auth != nil {
+		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"results": out})
+	writeJSON(w, http.StatusOK, map[string]any{"results": works, "fallback": orEmpty(bands), "rules": rs})
 }
 
 func (s *Server) work(w http.ResponseWriter, r *http.Request) {
@@ -342,15 +386,19 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "region must be an ISO 3166-1 alpha-2 code, such as US or TZ")
 		return
 	}
+	rs, ok := s.requestRules(w, r)
+	if !ok {
+		return
+	}
 	if strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
-		s.resolveStream(w, r, id, region)
+		s.resolveStream(w, r, id, region, rs)
 		return
 	}
 
 	var manifest resolver.Manifest
 	err := s.res.Stream(r.Context(), id, region, func(e resolver.Event) error {
 		if e.Type == "done" {
-			manifest = e.Data.(resolver.Manifest)
+			manifest = filterEvent(e, rs).Data.(resolver.Manifest)
 		}
 		return nil
 	})
@@ -367,7 +415,7 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 
 // resolveStream sends one SSE event per resolver step. Event names: work,
 // layer, done, and error (if resolution fails after the stream started).
-func (s *Server) resolveStream(w http.ResponseWriter, r *http.Request, id, region string) {
+func (s *Server) resolveStream(w http.ResponseWriter, r *http.Request, id, region string, rs rules.Rules) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming unsupported")
@@ -383,7 +431,7 @@ func (s *Server) resolveStream(w http.ResponseWriter, r *http.Request, id, regio
 			w.WriteHeader(http.StatusOK)
 			started = true
 		}
-		data := e.Data
+		data := filterEvent(e, rs).Data
 		if wk, ok := data.(catalog.Work); ok {
 			data = toDTO(wk)
 		}
@@ -430,4 +478,38 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// filterEvent drops routes on blocked domains from resolver events. Manifests
+// are shared through the cache, so filtering builds new slices.
+func filterEvent(e resolver.Event, rs rules.Rules) resolver.Event {
+	if len(rs.BlockDomains) == 0 {
+		return e
+	}
+	keep := func(in []resolver.Route) []resolver.Route {
+		out := make([]resolver.Route, 0, len(in))
+		for _, rt := range in {
+			if !rs.DomainBlocked(rt.Domain) {
+				out = append(out, rt)
+			}
+		}
+		return out
+	}
+	switch d := e.Data.(type) {
+	case resolver.Manifest:
+		d.Routes = keep(d.Routes)
+		e.Data = d
+	case resolver.LayerEvent:
+		d.Routes = keep(d.Routes)
+		d.LayerStatus.Routes = len(d.Routes)
+		e.Data = d
+	}
+	return e
+}
+
+func orEmpty[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
 }

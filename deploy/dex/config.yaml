@@ -1,0 +1,33 @@
+# Development identity provider for VISION (ADR 0008). NOT for production:
+# it keeps state in memory and has one static test account.
+#
+#   Sign in as:  test@vision.localhost  /  vision-dev-password
+#
+# VISION is a generic OpenID Connect client; production points
+# VISION_OIDC_ISSUER at a real provider (Google, GitHub through Dex, Keycloak, ...).
+issuer: http://127.0.0.1:55556/dex
+
+storage:
+  type: memory
+
+web:
+  http: 0.0.0.0:5556
+
+oauth2:
+  skipApprovalScreen: true
+  responseTypes: ["code"]
+
+staticClients:
+  - id: vision
+    name: VISION (development)
+    secret: vision-dev-client-secret
+    redirectURIs:
+      - http://127.0.0.1:18080/auth/callback
+      - http://127.0.0.1:8080/auth/callback
+
+enablePasswordDB: true
+staticPasswords:
+  - email: test@vision.localhost
+    username: Test user
+    userID: 6a0f4b0e-6d0c-4f7e-9a51-1b2c3d4e5f60
+    hash: "$2b$10$21PLvulmQc3jQpgZkRajbOEDVMeSelAZUpoaQgYg8YIoDnSo96jhO"

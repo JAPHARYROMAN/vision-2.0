@@ -39,14 +39,19 @@ const (
 
 // Candidate is a video found on the open web.
 type Candidate struct {
-	PageURL        string // canonical watch page; the route's identity
-	EmbedURL       string
-	Title          string
-	Description    string
-	DurationSec    int
-	UploadDate     string // ISO date or date-time
-	ThumbnailURL   string
-	Language       string
+	PageURL      string // canonical watch page; the route's identity
+	EmbedURL     string
+	Title        string
+	Description  string
+	DurationSec  int
+	UploadDate   string // ISO date or date-time
+	ThumbnailURL string
+	Language     string
+	// Creator identifies who published the video, for creator blocks
+	// (internal/rules): a federated handle "channel@host" on PeerTube, the
+	// creator field on the Internet Archive. Stored lower-cased.
+	Creator        string
+	CreatorName    string            // display name
 	ExternalIDs    map[string]string // imdb, wikidata, tmdb_movie, tmdb_tv
 	AccessType     string            // default FREE_OPEN
 	Trailer        bool
@@ -287,6 +292,12 @@ func webMetadata(c Candidate, domain string) []byte {
 	}
 	if c.Language != "" {
 		m["language"] = c.Language
+	}
+	if c.Creator = strings.ToLower(strings.TrimSpace(c.Creator)); c.Creator != "" && len(c.Creator) <= 253 {
+		m["creator"] = c.Creator
+		if n := strings.TrimSpace(c.CreatorName); n != "" && len([]rune(n)) <= 200 {
+			m["creator_name"] = n
+		}
 	}
 	if len(c.ExternalIDs) > 0 {
 		m["claimed_ids"] = c.ExternalIDs // unverified; input to Phase 6 matching

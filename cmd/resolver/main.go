@@ -12,6 +12,16 @@
 //	                       required for import, optional for serve
 //	VISION_ADDR            listen address, default 127.0.0.1:8080
 //	VISION_DEFAULT_REGION  region used when a request has none, default US
+//
+// Accounts and the personal workspace (ADR 0008) are enabled when all of
+// these are set; without them VISION stays login-free with no workspace:
+//
+//	VISION_APP_DATABASE_URL    Postgres URL for the vision_app role (row-level security applies)
+//	VISION_OIDC_ISSUER         OpenID Connect issuer URL
+//	VISION_OIDC_CLIENT_ID      client ID registered with the provider
+//	VISION_OIDC_CLIENT_SECRET  client secret
+//	VISION_OIDC_REDIRECT_URL   exact callback URL, e.g. https://vision.example/auth/callback
+//	VISION_INSECURE_COOKIES    "1" drops the Secure cookie flag, for plain-HTTP development only
 package main
 
 import (
@@ -30,6 +40,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"vision/internal/api"
+	"vision/internal/auth"
 	"vision/internal/catalog"
 	"vision/internal/domainpolicy"
 	"vision/internal/embed"
@@ -40,6 +51,7 @@ import (
 	"vision/internal/optout"
 	"vision/internal/resolver"
 	"vision/internal/tmdb"
+	"vision/internal/workspace"
 	"vision/web"
 )
 
@@ -171,6 +183,9 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	} else {
 		log.Warn("VISION_EMBED_URL not set; moment search is text-only")
 	}
+	if err := configureAccounts(ctx, pool, &apiCfg, log); err != nil {
+		return err
+	}
 	handler := api.New(repo, res, apiCfg, log)
 
 	srv := &http.Server{
@@ -235,5 +250,58 @@ func runImport(ctx context.Context, log *slog.Logger, args []string) error {
 			return err
 		}
 	}
+	return nil
+}
+
+// configureAccounts enables sign-in and the workspace when configured. It
+// refuses a workspace database role that would bypass row-level security.
+func configureAccounts(ctx context.Context, owner *pgxpool.Pool, cfg *api.Config, log *slog.Logger) error {
+	issuer, appDSN := env("VISION_OIDC_ISSUER", ""), env("VISION_APP_DATABASE_URL", "")
+	if issuer == "" && appDSN == "" {
+		log.Info("accounts disabled (VISION_OIDC_ISSUER and VISION_APP_DATABASE_URL unset); VISION is login-free")
+		return nil
+	}
+	if issuer == "" || appDSN == "" {
+		return errors.New("accounts need both VISION_OIDC_ISSUER and VISION_APP_DATABASE_URL")
+	}
+	appPool, err := pgxpool.New(ctx, appDSN)
+	if err != nil {
+		return err
+	}
+	ws := workspace.New(appPool)
+	if err := ws.CheckRole(ctx); err != nil {
+		appPool.Close()
+		return err
+	}
+	svc, err := auth.New(owner, auth.Config{
+		Issuer:          issuer,
+		ClientID:        env("VISION_OIDC_CLIENT_ID", ""),
+		ClientSecret:    env("VISION_OIDC_CLIENT_SECRET", ""),
+		RedirectURL:     env("VISION_OIDC_REDIRECT_URL", ""),
+		InsecureCookies: env("VISION_INSECURE_COOKIES", "") == "1",
+	}, log)
+	if err != nil {
+		appPool.Close()
+		return err
+	}
+	cfg.Auth, cfg.Workspace = svc, ws
+	go func() { // expired sessions are swept hourly
+		defer appPool.Close()
+		t := time.NewTicker(time.Hour)
+		defer t.Stop()
+		for {
+			if n, err := svc.SweepSessions(ctx); err != nil {
+				log.Warn("session sweep failed", "err", err)
+			} else if n > 0 {
+				log.Info("expired sessions removed", "n", n)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	log.Info("accounts enabled", "issuer", issuer)
 	return nil
 }

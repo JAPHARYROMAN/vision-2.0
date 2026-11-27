@@ -7,6 +7,7 @@ import (
 
 	"vision/internal/captions"
 	"vision/internal/ingest"
+	"vision/internal/rules"
 )
 
 func TestDeepLink(t *testing.T) {
@@ -180,5 +181,46 @@ func TestSearchFindsZeroLengthCueAtWindowEnd(t *testing.T) {
 	}
 	if hits[0].StartMs != 41740 {
 		t.Fatalf("start = %d, want 41740", hits[0].StartMs)
+	}
+}
+
+// Vetoes and requirements apply before ranking, in both result lists.
+func TestSearchAppliesRules(t *testing.T) {
+	s, ing, pool := setup(t)
+	ctx := context.Background()
+	sw, _ := ing.Upsert(ctx, ingest.Candidate{PageURL: "https://" + dom + "/videos/watch/sw", Title: "Kiswahili", Language: "sw", Via: ingest.ViaPeerTube})
+	en, _ := ing.Upsert(ctx, ingest.Candidate{PageURL: "https://" + dom + "/videos/watch/en", Title: "English", Language: "en", Via: ingest.ViaPeerTube})
+	for _, r := range []ingest.Result{sw, en} {
+		s.SaveTrack(ctx, r.RouteID, Track{Kind: "VTT_CAPTION", Lang: "und", Cues: []captions.Cue{{StartMs: 1000, EndMs: 3000, Text: "volcano eruption footage"}}})
+	}
+	// Every window points the same way, so both are semantic matches too.
+	pool.Exec(ctx, `UPDATE moment_windows w SET embedding = $1::halfvec FROM availability_routes r
+		WHERE r.id = w.route_id AND r.source_domain = $2`, VectorLiteral(unit(3)), dom)
+
+	pages := func(o SearchOptions) map[string]bool {
+		o.Region = "TZ"
+		hits, _, err := s.Search(ctx, "volcano", fakeQuery(unit(3)), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, h := range hits {
+			out[h.PageURL] = true
+		}
+		return out
+	}
+	swURL, enURL := "https://"+dom+"/videos/watch/sw", "https://"+dom+"/videos/watch/en"
+	if p := pages(SearchOptions{}); !p[swURL] || !p[enURL] {
+		t.Fatalf("no rules: %v", p)
+	}
+	if p := pages(SearchOptions{Rules: rules.Rules{Languages: []string{"sw"}}}); !p[swURL] || p[enURL] {
+		t.Fatalf("language requirement: %v", p)
+	}
+	if p := pages(SearchOptions{Rules: rules.Rules{BlockDomains: []string{"moments-test.example"}}}); len(p) != 0 {
+		t.Fatalf("blocked domain still returned: %v", p)
+	}
+	pool.Exec(ctx, `UPDATE canonical_works SET metadata = metadata || '{"creator":"troll@`+dom+`"}' WHERE id = $1`, en.WorkID)
+	if p := pages(SearchOptions{Rules: rules.Rules{BlockCreators: []string{"troll@" + dom}}}); !p[swURL] || p[enURL] {
+		t.Fatalf("blocked creator: %v", p)
 	}
 }

@@ -8,7 +8,7 @@ A neutral, clearnet-only media index and universal availability resolver.
 
 ## Status
 
-Phases 0 to 4 of the build plan are done.
+Phases 0 to 5 of the build plan are done.
 
 | Piece | Where |
 |---|---|
@@ -36,6 +36,9 @@ Phases 0 to 4 of the build plan are done.
 | Moment storage, windows, hybrid search (text + meaning, RRF), evaluation | `internal/moments` |
 | Local multilingual embeddings client (Text Embeddings Inference) | `internal/embed` |
 | Viewing Shell: sandboxed player, YouTube/Vimeo controls, start-time seeking, queue, keyboard and screen-reader support | `web/static/shell.js`, `adapters.js`, `queue.js` |
+| Intent engine rules: vetoes (sites, creators) and relaxable requirements (languages, kinds, years) with fallback bands | `internal/rules` |
+| Sign-in: OpenID Connect, authorization code + PKCE, server-side sessions | `internal/auth` |
+| Personal workspace with row-level security: rules, topics, queue, collections, timestamped notes, export, account deletion | `internal/workspace`, `web/static/workspace.js` |
 
 ## Development
 
@@ -78,12 +81,24 @@ go run ./cmd/resolver serve       # http://127.0.0.1:8080
 
 Without `TMDB_API_TOKEN` the server still runs and serves cached provider data. With it, provider data older than six hours is refreshed on request. `VISION_ADDR` and `VISION_DEFAULT_REGION` change the listen address and the fallback region.
 
+Accounts are optional; search, resolve and playback never need one. To try them locally, start the development identity provider (`docker compose -f deploy/docker-compose.yml up -d dex`) and set:
+
+```sh
+export VISION_APP_DATABASE_URL="postgres://vision_app:vision-app-dev-only@localhost:55432/vision?sslmode=disable"
+export VISION_OIDC_ISSUER="http://127.0.0.1:55556/dex"
+export VISION_OIDC_CLIENT_ID="vision" VISION_OIDC_CLIENT_SECRET="vision-dev-client-secret"
+export VISION_OIDC_REDIRECT_URL="http://127.0.0.1:8080/auth/callback"
+```
+
+Then choose "Sign in" and use the test account in `deploy/dex/config.yaml`. The workspace (`#/me`) holds your rules, saved topics, queue, collections and notes, with JSON and Markdown export and account deletion. `vision_app` is a non-superuser role so row-level security applies; the server refuses to start with a role that bypasses it (ADR 0008).
+
 API:
 
 ```sh
 curl "http://127.0.0.1:8080/api/v1/search?q=matrix"
 curl "http://127.0.0.1:8080/api/v1/resolve/<work-id>?region=TZ"
 curl -N -H "Accept: text/event-stream" "http://127.0.0.1:8080/api/v1/resolve/<work-id>?region=TZ"
+curl "http://127.0.0.1:8080/api/v1/search?q=matrix&lang=sw&block_domain=example.com"   # ad-hoc rules, with fallback bands
 ```
 
 ### Tests

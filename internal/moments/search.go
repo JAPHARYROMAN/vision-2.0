@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"vision/internal/rules"
 )
 
 // Hybrid moment search (spec Pillar 5; BUILD-PLAN Phase 4): a lexical list
@@ -54,6 +56,10 @@ type SearchOptions struct {
 	MaxDistance float64
 	// PerRoute caps hits from one video.
 	PerRoute int
+	// Rules are the intent engine's vetoes and requirements, applied in SQL
+	// before ranking. A caption track's language also satisfies a language
+	// requirement.
+	Rules rules.Rules
 }
 
 // DefaultMaxDistance suits multilingual-e5-base, whose distances are
@@ -97,14 +103,17 @@ func (s *Store) Search(ctx context.Context, q string, emb QueryEmbedder, o Searc
 	cands := map[string]*candidate{}
 
 	// Lexical list.
+	la := rules.NewArgs(q, region, pool)
 	rows, err := s.db.Query(ctx, `
 		SELECT w.id::text, w.route_id::text, w.lang, w.start_ms, w.end_ms, w.text
 		FROM moment_windows w
 		JOIN availability_routes r ON r.id = w.route_id
+		JOIN canonical_works cw ON cw.id = r.work_id
 		WHERE w.text_tsv @@ websearch_to_tsquery('simple', $1)
 		  AND r.is_alive AND (r.regions @> ARRAY[$2]::text[] OR r.regions @> ARRAY['GLOBAL'])
+		  AND `+rules.RouteFilter(o.Rules, la, "r")+` AND `+rules.WorkFilter(o.Rules, la, "cw", "w.lang")+`
 		ORDER BY ts_rank_cd(w.text_tsv, websearch_to_tsquery('simple', $1)) DESC
-		LIMIT $3`, q, region, pool)
+		LIMIT $3`, la.Values...)
 	if err != nil {
 		return nil, false, fmt.Errorf("moments: lexical search: %w", err)
 	}
@@ -137,18 +146,15 @@ func (s *Store) Search(ctx context.Context, q string, emb QueryEmbedder, o Searc
 			if _, err := tx.Exec(ctx, `SET LOCAL hnsw.ef_search = 200`); err != nil {
 				return nil, false, err
 			}
-			rows, err := tx.Query(ctx, `
-				SELECT nn.id, nn.route_id, nn.lang, nn.start_ms, nn.end_ms, nn.text FROM (
-					SELECT w.id::text, w.route_id::text, w.lang, w.start_ms, w.end_ms, w.text,
-					       w.embedding <=> $1::halfvec AS dist
-					FROM moment_windows w
-					WHERE w.embedding IS NOT NULL
-					ORDER BY w.embedding <=> $1::halfvec
-					LIMIT $2
-				) nn
-				JOIN availability_routes r ON r.id = nn.route_id::uuid
-				WHERE nn.dist <= $3 AND r.is_alive AND (r.regions @> ARRAY[$4]::text[] OR r.regions @> ARRAY['GLOBAL'])
-				ORDER BY nn.dist`, VectorLiteral(vec), pool*3, o.MaxDistance, region)
+			query, args := semanticSQL(VectorLiteral(vec), pool*3, o.MaxDistance, region, o.Rules)
+			if !o.Rules.IsZero() {
+				// Filters run after the index; iterative scans keep walking the
+				// graph until enough rows pass them (pgvector 0.8+).
+				if _, err := tx.Exec(ctx, `SET LOCAL hnsw.iterative_scan = relaxed_order`); err != nil {
+					return nil, false, err
+				}
+			}
+			rows, err := tx.Query(ctx, query, args...)
 			if err != nil {
 				return nil, false, fmt.Errorf("moments: semantic search: %w", err)
 			}
@@ -426,4 +432,40 @@ func firstNonEmpty(ss ...string) string {
 		}
 	}
 	return ""
+}
+
+// semanticSQL builds the nearest-neighbour query. Without rules it is the
+// plain index scan measured in ADR 0007; with rules the filters join inside
+// the scan, so the LIMIT counts only rows that pass them.
+func semanticSQL(vec string, limit int, maxDist float64, region string, rs rules.Rules) (string, []any) {
+	if rs.IsZero() {
+		return `
+			SELECT nn.id, nn.route_id, nn.lang, nn.start_ms, nn.end_ms, nn.text FROM (
+				SELECT w.id::text, w.route_id::text, w.lang, w.start_ms, w.end_ms, w.text,
+				       w.embedding <=> $1::halfvec AS dist
+				FROM moment_windows w
+				WHERE w.embedding IS NOT NULL
+				ORDER BY w.embedding <=> $1::halfvec
+				LIMIT $2
+			) nn
+			JOIN availability_routes r ON r.id = nn.route_id::uuid
+			WHERE nn.dist <= $3 AND r.is_alive AND (r.regions @> ARRAY[$4]::text[] OR r.regions @> ARRAY['GLOBAL'])
+			ORDER BY nn.dist`, []any{vec, limit, maxDist, region}
+	}
+	a := rules.NewArgs(vec, limit, maxDist, region)
+	return `
+		SELECT nn.id, nn.route_id, nn.lang, nn.start_ms, nn.end_ms, nn.text FROM (
+			SELECT w.id::text, w.route_id::text, w.lang, w.start_ms, w.end_ms, w.text,
+			       w.embedding <=> $1::halfvec AS dist
+			FROM moment_windows w
+			JOIN availability_routes r ON r.id = w.route_id
+			JOIN canonical_works cw ON cw.id = r.work_id
+			WHERE w.embedding IS NOT NULL
+			  AND r.is_alive AND (r.regions @> ARRAY[$4]::text[] OR r.regions @> ARRAY['GLOBAL'])
+			  AND ` + rules.RouteFilter(rs, a, "r") + ` AND ` + rules.WorkFilter(rs, a, "cw", "w.lang") + `
+			ORDER BY w.embedding <=> $1::halfvec
+			LIMIT $2
+		) nn
+		WHERE nn.dist <= $3
+		ORDER BY nn.dist`, a.Values
 }

@@ -121,6 +121,11 @@ type peerTubeVideo struct {
 	Privacy struct {
 		ID int `json:"id"`
 	} `json:"privacy"`
+	Channel struct {
+		Name        string `json:"name"`
+		Host        string `json:"host"`
+		DisplayName string `json:"displayName"`
+	} `json:"channel"`
 }
 
 // PeerTube licence 7 is "Public Domain Dedication".
@@ -164,6 +169,9 @@ func PeerTubeVideos(ctx context.Context, client *http.Client, instance string, s
 		if v.Language.ID != nil {
 			c.Language = strings.ToLower(*v.Language.ID)
 		}
+		if v.Channel.Name != "" && v.Channel.Host != "" {
+			c.Creator, c.CreatorName = v.Channel.Name+"@"+v.Channel.Host, v.Channel.DisplayName
+		}
 		if v.Licence.ID != nil && *v.Licence.ID == peerTubePublicDomain {
 			c.AccessType = ingest.AccessPublicDomain
 		}
@@ -187,7 +195,7 @@ const ArchiveBase = "https://archive.org"
 func ArchiveScrapeURL(base, query, cursor string) string {
 	q := url.Values{}
 	q.Set("q", query)
-	q.Set("fields", "identifier,title,description,runtime,licenseurl,language")
+	q.Set("fields", "identifier,title,description,runtime,licenseurl,language,creator")
 	q.Set("count", "500")
 	if cursor != "" {
 		q.Set("cursor", cursor)
@@ -213,6 +221,7 @@ type archiveItem struct {
 	Runtime     any    `json:"runtime"`
 	LicenseURL  any    `json:"licenseurl"`
 	Language    any    `json:"language"`
+	Creator     any    `json:"creator"`
 }
 
 var archiveIDRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
@@ -241,6 +250,8 @@ func ArchiveItems(ctx context.Context, client *http.Client, base, query, cursor 
 			Description:  stripTags(text(it.Description)),
 			DurationSec:  ParseRuntime(text(it.Runtime)),
 			Language:     archiveLanguage(text(it.Language)),
+			Creator:      strings.TrimSpace(text(it.Creator)),
+			CreatorName:  strings.TrimSpace(text(it.Creator)),
 			Via:          ingest.ViaArchive,
 			AccessType:   ingest.AccessFree,
 			Trailer:      strings.Contains(strings.ToLower(title), "trailer"),

@@ -194,3 +194,45 @@ body.theater .shell-stage { max-height: 80vh; margin: 0 auto; }
 .moment-meta { color: var(--muted); font-size: 0.8rem; }
 .moment-play { font-size: 0.875rem; }
 a.moment-play { padding: 0.35rem 0; }
+
+/* ---------- accounts and workspace (Phase 5) ---------- */
+
+.account { display: flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; }
+.account-link { font-weight: 600; }
+.account-out, .link-button {
+  background: none; border: none; color: var(--accent); padding: 0.2rem 0.3rem; text-decoration: underline; font-size: 0.9rem;
+}
+
+.search-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin-bottom: 0.5rem; }
+.rules-line { margin: 0; color: var(--muted); font-size: 0.9rem; }
+button.save-topic { background: var(--surface); color: var(--accent); border-color: var(--control); font-size: 0.9rem; }
+
+.fallback { margin-top: 2rem; padding-top: 1rem; border-top: 2px dashed var(--line); }
+.fallback-title { font-size: 1rem; margin: 0 0 0.25rem; }
+.fallback-note { margin: 0 0 0.75rem; color: var(--muted); font-size: 0.9rem; }
+
+.notes-panel { margin-top: 2rem; max-width: 46rem; }
+.notes { list-style: none; padding: 0; margin: 0 0 1rem; display: grid; gap: 0.75rem; }
+.note { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.6rem 0.8rem; }
+.note-head { display: flex; flex-wrap: wrap; gap: 0.25rem 0.6rem; align-items: baseline; }
+.note-body { margin: 0.35rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-form, .rules-form, .inline-form { display: grid; gap: 0.35rem; max-width: 36rem; }
+.note-form textarea, .rules-form input, .inline-form input {
+  font: inherit; padding: 0.45rem 0.6rem; border: 1px solid var(--control); border-radius: 6px; background: var(--surface); color: var(--text);
+}
+.note-form > div { display: flex; gap: 0.75rem; align-items: center; }
+.form-status { color: var(--muted); font-size: 0.9rem; margin: 0; }
+.field-help { margin: 0 0 0.4rem; color: var(--muted); font-size: 0.85rem; }
+.rules-form fieldset { border: 1px solid var(--line); border-radius: 6px; display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; margin: 0.4rem 0; }
+.check { display: inline-flex; align-items: center; gap: 0.25rem; }
+.shell-note { margin-top: 0.5rem; }
+
+.workspace { display: grid; gap: 2rem; max-width: 52rem; }
+.workspace h2 { font-size: 1.1rem; margin: 0 0 0.6rem; }
+.workspace h3 { font-size: 1rem; margin: 0.5rem 0; }
+.collections { display: grid; gap: 1rem; margin-bottom: 1rem; }
+.collection { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.6rem 0.8rem; }
+.plain-list { padding-left: 1.2rem; margin: 0; }
+.collection-picker { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.6rem; flex-wrap: wrap; }
+.collection-picker select { font: inherit; padding: 0.3rem; border: 1px solid var(--control); border-radius: 6px; background: var(--surface); color: var(--text); }
+button.danger { background: #a1261b; border-color: #a1261b; color: #fff; }

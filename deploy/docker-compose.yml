@@ -126,6 +126,19 @@ services:
       VISION_REDIS_URL: redis://redis:6379/0
       VISION_EMBED_URL: http://embeddings:80
 
+  # Development OpenID Connect provider for accounts (ADR 0008). In-memory,
+  # with one static test account; see deploy/dex/config.yaml.
+  dex:
+    image: ghcr.io/dexidp/dex:v2.41.1
+    restart: unless-stopped
+    logging: *logging
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    mem_limit: 128m
+    ports:
+      - "127.0.0.1:55556:5556"
+    volumes:
+      - ./dex/config.yaml:/etc/dex/config.yaml:ro
+
   # Local multilingual sentence embeddings for moment search (ADR 0007).
   # No per-request cost; the model is downloaded once into the volume.
   embeddings:

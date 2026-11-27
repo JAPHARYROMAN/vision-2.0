@@ -38,6 +38,9 @@ export class Shell {
     this.time = 0;
     this.playing = false;
     this.returnFocus = null;
+    // extras(item, currentTime) may return a node shown under the controls
+    // (the workspace's "Add note").
+    this.extras = null;
     this.onMessage = this.onMessage.bind(this);
     this.onKey = this.onKey.bind(this);
     window.addEventListener("message", this.onMessage);
@@ -124,6 +127,7 @@ export class Shell {
       el("a", { class: "skip-player", href: "#shell-controls-anchor" }, "Skip past player"),
       el("span", { id: "shell-controls-anchor", tabindex: "-1" }),
       controls,
+      this.extras ? this.extras(item, () => this.time) : null,
       help,
     );
     this.root.hidden = false;
