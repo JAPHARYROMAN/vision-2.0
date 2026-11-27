@@ -1,0 +1,26 @@
+{
+  "description": "Held-out moment-search set, written on 27 Nov 2026 before any tuning so model and window choices can be checked against queries they were not tuned on. Same rules as moments.json. Only paraphrase and cross-language queries: exact phrases already score 100% through text search.",
+  "toleranceMs": 30000,
+  "region": "TZ",
+  "queries": [
+    {"category": "paraphrase", "query": "the second Trump government is full of hawks", "page": "https://autonomy.tube/videos/watch/15fff714-a0a5-457d-91ec-6bf2620be3b5", "startMs": 454500},
+    {"category": "paraphrase", "query": "people turn to drugs to fill an emptiness inside", "page": "https://diler.tube/videos/watch/6c70c95d-fadb-49b6-8173-d59ffaa20b9c", "startMs": 308930},
+    {"category": "paraphrase", "query": "prisoners were humiliated and made to praise Israel", "page": "https://clip.place/videos/watch/57cb8788-4481-45e0-98e7-379d87c91743", "startMs": 69480},
+    {"category": "paraphrase", "query": "launching tiny satellites into a low orbit", "page": "https://blurt.media/videos/watch/38fedb19-1d39-49c6-a1bb-55a93616f255", "startMs": 1728870},
+    {"category": "paraphrase", "query": "the company hands its earnings back to the state treasury", "page": "https://autonomy.tube/videos/watch/320e12a2-9e45-4dab-a6d5-c09e9beb976e", "startMs": 1944530},
+    {"category": "paraphrase", "query": "this makes armed conflict more likely", "page": "https://autonomy.tube/videos/watch/549574c5-1e22-4e9e-b1c2-d03101da4ff8", "startMs": 178000},
+    {"category": "paraphrase", "query": "the cloud client has to consent and be completely happy with it", "page": "https://clip.place/videos/watch/1ab770e7-e2a6-41e8-a2c7-442d50c1e61c", "startMs": 336880},
+    {"category": "paraphrase", "query": "she is being prosecuted in Israel", "page": "https://clip.place/videos/watch/547f7b6a-3eb3-4ac4-932b-2f67268e6473", "startMs": 166620},
+
+    {"category": "crosslingual", "query": "why the primary school matters so much for the town", "page": "https://lokalmedial.de/videos/watch/334e639e-76f2-489e-8a88-d163505ae5ac", "startMs": 157320},
+    {"category": "crosslingual", "query": "why, when Ukrainians describe what is happening in Ukraine", "page": "https://indymotion.fr/videos/watch/164683ad-7aef-4bca-aeac-bbce3928fcac", "startMs": 215840},
+    {"category": "crosslingual", "query": "it is just a spreadsheet listing all the data processing activities", "page": "https://garr.tv/videos/watch/93d78046-ccba-464f-ad1e-bc3bfa7ee997", "startMs": 122720},
+    {"category": "crosslingual", "query": "you have been here so long you are part of the furniture", "page": "https://fair.tube/videos/watch/1a9825fd-cf6f-44e7-a661-7f2c66e2152c", "startMs": 23860},
+    {"category": "crosslingual", "query": "did people notice the Martian invasion of 1898", "page": "https://makertube.net/videos/watch/9f0f8fef-ee33-4d14-ba87-dd77f9e25e8b", "startMs": 242260},
+    {"category": "crosslingual", "query": "young people who grow up in a village", "page": "https://lokalmedial.de/videos/watch/261a85e5-776d-430f-b7bd-db8bc159c633", "startMs": 754280},
+    {"category": "crosslingual", "query": "the superiority of the market economy", "page": "https://lokalmedial.de/videos/watch/8f1681fc-1e10-4990-84c6-02a1ec16c982", "startMs": 3849360},
+    {"category": "crosslingual", "query": "are we ready to accept the obvious consequence of our economic system", "page": "https://indymotion.fr/videos/watch/cb469d9f-fd33-48e1-a2ca-3a3583e579ef", "startMs": 84590},
+    {"category": "crosslingual", "query": "solving this classification problem with a neural network", "page": "https://garr.tv/videos/watch/69802803-8406-442e-8990-eaf08421087c", "startMs": 1146420},
+    {"category": "crosslingual", "query": "teachers accept that their pupils come to them from different places", "page": "https://fair.tube/videos/watch/c9c81227-4ce7-4ef0-a9ac-bf98ecb927b5", "startMs": 148410}
+  ]
+}

@@ -1,6 +1,6 @@
 // Package embed calls the local Text Embeddings Inference service (ADR 0007).
 //
-// The model, intfloat/multilingual-e5-small, expects "query: " before search
+// The model, intfloat/multilingual-e5-base, expects "query: " before search
 // queries and "passage: " before indexed text; the prefixes are part of how it
 // was trained, and leaving them out measurably hurts retrieval.
 //
@@ -21,9 +21,9 @@ import (
 	"time"
 )
 
-// Dims is the vector size of multilingual-e5-small, matching the halfvec(384)
+// Dims is the vector size of multilingual-e5-base, matching the halfvec(768)
 // column in moment_windows.
-const Dims = 384
+const Dims = 768
 
 // BatchSize is how many texts go in one request.
 const BatchSize = 32
@@ -101,7 +101,7 @@ func (c *Client) embed(ctx context.Context, inputs []string) ([][]float32, error
 }
 
 // ErrDims means the server runs a model with the wrong vector size.
-var ErrDims = errors.New("embed: unexpected vector size; the model must produce 384 dimensions")
+var ErrDims = errors.New("embed: unexpected vector size; the model must produce 768 dimensions")
 
 // Healthy reports whether the server answers its health check.
 func (c *Client) Healthy(ctx context.Context) bool {

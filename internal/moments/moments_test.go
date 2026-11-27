@@ -143,7 +143,7 @@ func TestSaveTrackReplacesAndWindows(t *testing.T) {
 	if len(mine) != 1 {
 		t.Fatalf("pending = %d", len(mine))
 	}
-	vec := make([]float32, 384)
+	vec := make([]float32, 768)
 	vec[0] = 1
 	if err := s.SetEmbeddings(ctx, []string{mine[0].ID}, [][]float32{vec}); err != nil {
 		t.Fatal(err)
@@ -183,5 +183,17 @@ func TestCaptionsDueAndRecord(t *testing.T) {
 	}
 	if due()["https://"+dom+"/videos/watch/p1"] {
 		t.Fatal("a checked route must not be due again immediately")
+	}
+}
+
+func TestWindowsSkipPunctuationOnly(t *testing.T) {
+	got := Windows([]captions.Cue{{StartMs: 0, EndMs: 1000, Text: "."}, {StartMs: 40000, EndMs: 41000, Text: "word"}}, 30000, 15000)
+	for _, w := range got {
+		if !hasWordChar(w.Text) {
+			t.Fatalf("punctuation-only window kept: %+v", got)
+		}
+	}
+	if len(got) == 0 {
+		t.Fatal("no windows")
 	}
 }

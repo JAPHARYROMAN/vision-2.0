@@ -32,7 +32,7 @@ type fakeQuery []float32
 func (f fakeQuery) Query(context.Context, string) ([]float32, error) { return f, nil }
 
 func unit(i int) []float32 {
-	v := make([]float32, 384)
+	v := make([]float32, 768)
 	v[i] = 1
 	return v
 }
@@ -159,5 +159,26 @@ func TestHybridSearch(t *testing.T) {
 	// Empty query.
 	if hits, _, _ := s.Search(ctx, "   ", nil, SearchOptions{}); hits != nil {
 		t.Fatal("blank query must return nothing")
+	}
+}
+
+// A zero-length cue at the very end of its window (start = end = window end)
+// must still give the moment its timestamp, not fall back to the window start.
+func TestSearchFindsZeroLengthCueAtWindowEnd(t *testing.T) {
+	s, ing, _ := setup(t)
+	ctx := context.Background()
+	r, _ := ing.Upsert(ctx, ingest.Candidate{PageURL: "https://" + dom + "/videos/watch/zero", Title: "Zero", Via: ingest.ViaPeerTube})
+	if _, _, err := s.SaveTrack(ctx, r.RouteID, Track{Kind: "VTT_CAPTION", Lang: "en", Cues: []captions.Cue{
+		{StartMs: 10000, EndMs: 12000, Text: "opening words"},
+		{StartMs: 41740, EndMs: 41740, Text: "zeroduration marker"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	hits, _, err := s.Search(ctx, "zeroduration", nil, SearchOptions{Region: "TZ"})
+	if err != nil || len(hits) == 0 {
+		t.Fatalf("hits=%v err=%v", hits, err)
+	}
+	if hits[0].StartMs != 41740 {
+		t.Fatalf("start = %d, want 41740", hits[0].StartMs)
 	}
 }

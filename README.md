@@ -141,7 +141,7 @@ go run ./cmd/crawler embeds -for 10m        # verify embeds that are due
 go run ./cmd/crawler embeds -audit 100      # re-check 100 playable embeds; prints the pass rate
 ```
 
-The `moments` service fetches captions (PeerTube, Internet Archive, page and player tracks) and embeds 30-second windows with the local `embeddings` service. Search results include "Moments inside videos" that play from the matching second. To run it locally and to score it:
+The `moments` service fetches captions (PeerTube, Internet Archive, page and player tracks) and embeds 15-second windows with the local `embeddings` service (multilingual-e5-base). Search results include "Moments inside videos" that play from the matching second. To run it locally and to score it:
 
 ```sh
 export VISION_EMBED_URL="http://127.0.0.1:58080"   # the embeddings service

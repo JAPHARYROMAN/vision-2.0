@@ -59,7 +59,7 @@ func TestPrefixesAndBatching(t *testing.T) {
 }
 
 func TestWrongDimensionsAreRejected(t *testing.T) {
-	srv, _ := fakeServer(t, 768)
+	srv, _ := fakeServer(t, 384) // the old e5-small size
 	if _, err := New(srv.URL).Query(context.Background(), "x"); err != ErrDims {
 		t.Fatalf("err = %v", err)
 	}

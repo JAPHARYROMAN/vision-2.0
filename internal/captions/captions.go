@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -305,8 +306,8 @@ func Clean(in []Cue) []Cue {
 		t = cueSettingRE.ReplaceAllString(t, " ")
 		t = html.UnescapeString(t)
 		t = strings.TrimSpace(spaceRE.ReplaceAllString(t, " "))
-		if t == "" || c.StartMs < 0 {
-			continue
+		if !hasWordChar(t) || c.StartMs < 0 {
+			continue // empty, or only punctuation such as "." from silence in automatic captions
 		}
 		if c.EndMs < c.StartMs {
 			c.EndMs = c.StartMs
@@ -339,4 +340,14 @@ func Clean(in []Cue) []Cue {
 		merged = append(merged, c)
 	}
 	return merged
+}
+
+// hasWordChar reports whether s contains any letter or digit, in any script.
+func hasWordChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
 }

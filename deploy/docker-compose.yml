@@ -37,6 +37,8 @@ services:
     image: pgvector/pgvector:pg17
     restart: unless-stopped
     logging: *logging
+    # Docker's default 64 MB /dev/shm is too small for parallel HNSW index builds.
+    shm_size: 1g
     environment:
       POSTGRES_USER: vision
       POSTGRES_PASSWORD: vision-dev-only
@@ -131,7 +133,10 @@ services:
     profiles: ["crawler"]
     restart: unless-stopped
     logging: *logging
-    command: ["--model-id", "intfloat/multilingual-e5-small", "--max-batch-tokens", "16384", "--auto-truncate"]
+    # Small batches and few workers keep memory near 2.4 GB for e5-base; this
+    # Docker VM is shared with other projects, so the service must not starve them.
+    command: ["--model-id", "intfloat/multilingual-e5-base", "--max-batch-tokens", "4096", "--tokenization-workers", "2", "--auto-truncate"]
+    mem_limit: 3g
     ports:
       - "127.0.0.1:${VISION_EMBED_PORT:-58080}:80"
     volumes:

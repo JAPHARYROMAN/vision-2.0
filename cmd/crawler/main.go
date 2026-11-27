@@ -61,6 +61,7 @@ const usage = `usage: crawler <command> [flags]
   embeds -audit 100               re-check a sample of playable embeds; report the pass rate
   moments [-batch 50] [-for 10m]  fetch captions and embed moment windows (VISION_EMBED_URL)
   moments-eval [-file f.json]     score moment search on a hand-built test set
+  moments-rewindow                rebuild moment windows from stored cues (after a window-size change)
   purge [-every 6h]               purge opted-out domains (repeating with -every)
   stats                           show counts`
 
@@ -246,6 +247,27 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 		err := c.RunMoments(ctx, emb, *batch)
 		stopStats()
 		return err
+	case "moments-rewindow":
+		keys, err := c.Moments.TrackKeys(ctx)
+		if err != nil {
+			return err
+		}
+		total := 0
+		for i, k := range keys {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			n, err := c.Moments.Rewindow(ctx, k)
+			if err != nil {
+				return fmt.Errorf("rewindow %s/%s: %w", k.RouteID, k.Lang, err)
+			}
+			total += n
+			if (i+1)%500 == 0 {
+				log.Info("rewindowing", "tracks", i+1, "of", len(keys), "windows", total)
+			}
+		}
+		log.Info("rewindow done", "tracks", len(keys), "windows", total)
+		return nil
 	case "moments-eval":
 		set, err := moments.LoadEvalSet(*evalFile)
 		if err != nil {

@@ -165,3 +165,10 @@ func TestDASH(t *testing.T) {
 		t.Fatalf("tracks = %+v", tracks)
 	}
 }
+
+func TestCleanDropsPunctuationOnlyCues(t *testing.T) {
+	out := Clean([]Cue{{0, 1000, "."}, {1000, 2000, "…  ?!"}, {2000, 3000, "♪ ♪"}, {3000, 4000, "Habari."}, {4000, 5000, "42"}})
+	if len(out) != 2 || out[0].Text != "Habari." || out[1].Text != "42" {
+		t.Fatalf("out = %+v", out)
+	}
+}

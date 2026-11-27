@@ -2,7 +2,7 @@
 // moment-level search (spec Pillar 5; BUILD-PLAN A6).
 //
 // Cues (media_moments) give exact timestamps and lexical matches. Windows
-// (moment_windows) group about 30 seconds of cues with 15 seconds of overlap,
+// (moment_windows) group about 15 seconds of cues with 7.5 seconds of overlap,
 // so a phrase that spans a window boundary is still found, and they carry the
 // semantic embeddings: single caption lines are too short to embed well.
 package moments
@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -30,8 +31,8 @@ type Window struct {
 
 // Default window geometry.
 const (
-	WindowMs = 30000
-	StrideMs = 15000
+	WindowMs = 15000
+	StrideMs = 7500
 )
 
 // Windows groups cues into overlapping windows. A cue belongs to every window
@@ -54,10 +55,11 @@ func Windows(cues []captions.Cue, windowMs, strideMs int) []Window {
 			parts = append(parts, cues[i].Text)
 			wEnd = max(wEnd, min(cues[i].EndMs, end))
 		}
-		if len(parts) == 0 {
-			continue
+		text := strings.Join(parts, " ")
+		if !hasWordChar(text) {
+			continue // nothing searchable: punctuation-only windows sit close to every query by meaning
 		}
-		out = append(out, Window{StartMs: start, EndMs: max(wEnd, start+1), Text: strings.Join(parts, " ")})
+		out = append(out, Window{StartMs: start, EndMs: max(wEnd, start+1), Text: text})
 	}
 	return out
 }
@@ -300,4 +302,82 @@ func (s *Store) Stats(ctx context.Context) (map[string]int64, error) {
 		out[k] = n
 	}
 	return out, rows.Err()
+}
+
+// TrackKey identifies one caption track's windows.
+type TrackKey struct {
+	RouteID string
+	Lang    string
+}
+
+// TrackKeys lists every (route, language) pair that has cues.
+func (s *Store) TrackKeys(ctx context.Context) ([]TrackKey, error) {
+	rows, err := s.db.Query(ctx, `SELECT DISTINCT route_id::text, lang FROM media_moments ORDER BY 1, 2`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TrackKey
+	for rows.Next() {
+		var k TrackKey
+		if err := rows.Scan(&k.RouteID, &k.Lang); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// Rewindow rebuilds one track's windows from its stored cues with the
+// current window geometry, without fetching captions again. The new windows
+// have no embeddings, so the embedder picks them up.
+func (s *Store) Rewindow(ctx context.Context, k TrackKey) (int, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT start_ms, COALESCE(end_ms, start_ms), text, auto_generated FROM media_moments
+		WHERE route_id = $1 AND lang = $2 ORDER BY start_ms`, k.RouteID, k.Lang)
+	if err != nil {
+		return 0, err
+	}
+	var cues []captions.Cue
+	auto := false
+	for rows.Next() {
+		var c captions.Cue
+		var a bool
+		if err := rows.Scan(&c.StartMs, &c.EndMs, &c.Text, &a); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		auto = auto || a
+		cues = append(cues, c)
+	}
+	rows.Close()
+	wins := Windows(cues, WindowMs, StrideMs)
+
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `DELETE FROM moment_windows WHERE route_id = $1 AND lang = $2`, k.RouteID, k.Lang); err != nil {
+		return 0, err
+	}
+	wrows := make([][]any, len(wins))
+	for i, w := range wins {
+		wrows[i] = []any{k.RouteID, k.Lang, w.StartMs, w.EndMs, w.Text, auto}
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"moment_windows"},
+		[]string{"route_id", "lang", "start_ms", "end_ms", "text", "auto_generated"}, pgx.CopyFromRows(wrows)); err != nil {
+		return 0, err
+	}
+	return len(wins), tx.Commit(ctx)
+}
+
+// hasWordChar reports whether s contains any letter or digit, in any script.
+func hasWordChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
 }

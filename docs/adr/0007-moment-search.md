@@ -1,6 +1,6 @@
 # 0007. Moment search: captions, windows, local embeddings, hybrid ranking
 
-- Status: accepted
+- Status: accepted (revised 27 November 2026: model, window size and cut-off; see the revision section)
 - Date: 2026-11-27
 
 ## Context
@@ -32,9 +32,31 @@ The Phase 4 exit criterion, a spoken-phrase query finding the right moment, is m
 
 **Diagnosis of the misses.** The HNSW index matches an exact scan; the limit is the model. Distances are compressed: for one cross-language query the correct French window sits at cosine distance 0.157 while unrelated English windows sit at 0.153 to 0.157, so ranking among them is close to noise. Three cross-language targets are also beyond the 0.19 cut-off: a formal register ("Madam MP"), an acronym that differs by language (BIS / BRI), and German administrative vocabulary.
 
+## Revision, 27 November 2026: e5-base and 15-second windows
+
+**Method.** A second, held-out set (`docs/eval/moments-heldout.json`, 18 paraphrase and cross-language queries on videos not in the first set) was written before any tuning. Models and window sizes were compared on a fixed corpus (every target video plus 80 fixed distractor videos: 116 videos, 39,665 cues), with exact cosine ranking and the production rule of at most two moments per video. Semantic retrieval only, so the numbers isolate the model; exact-phrase queries are left out because text search already finds all of them.
+
+| Model | Window / overlap | Windows | Top 5 | Top 10 | MRR | Held-out top 10 |
+|---|---|---|---|---|---|---|
+| e5-small | 30 s / 15 s | 9,346 | | 53% | 0.40 | 39% |
+| e5-small | 15 s / 7.5 s | 17,848 | | 69% | 0.46 | 56% |
+| e5-small | 10 s / 5 s | 25,858 | | 69% | 0.49 | 56% |
+| e5-base | 10 s / 5 s | 25,858 | 83% | 86% | 0.68 | 89% |
+| **e5-base** | **15 s / 7.5 s** | 17,848 | 78% | **89%** | 0.67 | **89%** |
+
+(36 queries: 18 from each set.) Shorter windows help the small model a lot; the larger model helps more again, and with it 10- and 15-second windows tie. With e5-base, every paraphrase query ranks its moment in the top 5. Cross-language queries reach 75–80% in the top 10.
+
+**Decisions.**
+
+1. Serve `intfloat/multilingual-e5-base` (768 dimensions; migration 000006 changes the column, existing vectors are discarded and re-embedded).
+2. 15-second windows with 7.5 seconds of overlap: as good as 10 seconds, with 30% fewer vectors to embed and store. `crawler moments-rewindow` rebuilds windows from stored cues after a geometry change, without fetching captions again.
+3. The semantic cut-off becomes 0.21. With e5-base, the right window sits at cosine distance 0.12–0.22 (90% at or below 0.19), and the nearest window to an unrelated query is about 0.19, so no cut-off separates them cleanly; 0.21 keeps nearly all true matches, and fusion still ranks text matches first.
+4. Caption lines and windows with no letter or digit (for example "." emitted for silence by automatic captioning) are not indexed: they sat close to every query by meaning.
+5. `bge-m3` was not tested: it is about twice the size of e5-base (about 4 GB of memory on CPU, 1024 dimensions), and the Docker VM is shared with other projects. e5-base already meets the target on the held-out set.
+
+**Costs.** The embeddings service now needs about 2.5 GB (limit 3 GB) and embeds about 26 windows a second on CPU; re-embedding the 242,518 windows takes about 2.5 hours in the background. Postgres needs `shm_size: 1g`, because parallel HNSW builds overflow Docker's default 64 MB `/dev/shm`. Result hydration is now three batched queries per search instead of three per hit: median latency fell from 109 ms to 87 ms, p90 from 417 ms to 183 ms, with identical results on all 46 test queries.
+
 ## Consequences and next steps
 
-- Most likely improvements, to be measured with the same test set before adopting: a larger multilingual model (`multilingual-e5-base`, 768 dimensions, or `bge-m3`, 1024), and shorter windows (about 15 seconds) to reduce dilution. Either needs a dimension migration and a full re-embedding; at the measured CPU rate (about 7 windows a second) that is hours of background work, not a blocker.
-- A multilingual cross-encoder reranker over the top 50 candidates would likely help most, but costs seconds per query on CPU; worth measuring once there is a GPU or a smaller reranker.
-- Query latency is 0.7 to 2.5 seconds, mostly three small queries per hit while hydrating results. Batching them is a straightforward follow-up.
+- A multilingual cross-encoder reranker over the top 50 candidates would likely help cross-language queries most, but costs seconds per query on CPU; worth measuring once there is a GPU or a smaller reranker.
 - Machine-generated captions are labelled as such in results; uploader-set language labels are sometimes wrong (for example English speech labelled Yoruba) and are taken as given.

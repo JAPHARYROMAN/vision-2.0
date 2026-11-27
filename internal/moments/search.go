@@ -56,9 +56,10 @@ type SearchOptions struct {
 	PerRoute int
 }
 
-// DefaultMaxDistance suits multilingual-e5-small, whose similarities are
-// compressed: related passages sit around 0.85-0.9, unrelated near 0.7.
-const DefaultMaxDistance = 0.19
+// DefaultMaxDistance suits multilingual-e5-base, whose distances are
+// compressed: on the test sets the right window sits at 0.12-0.22 while the
+// nearest window to an unrelated query is about 0.19 (ADR 0007).
+const DefaultMaxDistance = 0.21
 
 const rrfK = 60
 
@@ -221,75 +222,148 @@ func (s *Store) Search(ctx context.Context, q string, emb QueryEmbedder, o Searc
 		}
 	}
 
-	hits := make([]Hit, 0, len(picked))
-	for _, c := range picked {
-		h, err := s.hydrate(ctx, c, q, c.lexRank > 0)
-		if err != nil {
-			return nil, semantic, err
-		}
-		h.Score = score(c)
+	hits, err := s.hydrateAll(ctx, picked, q)
+	if err != nil {
+		return nil, semantic, err
+	}
+	for i, c := range picked {
+		hits[i].Score = score(c)
 		switch {
 		case c.lexRank > 0 && c.semRank > 0:
-			h.MatchedBy = "both"
+			hits[i].MatchedBy = "both"
 		case c.lexRank > 0:
-			h.MatchedBy = "text"
+			hits[i].MatchedBy = "text"
 		default:
-			h.MatchedBy = "meaning"
+			hits[i].MatchedBy = "meaning"
 		}
-		hits = append(hits, h)
 	}
 	return hits, semantic, nil
 }
 
-// hydrate adds the work, route, exact timestamp and snippet for a window.
-func (s *Store) hydrate(ctx context.Context, c *candidate, q string, lexical bool) (Hit, error) {
-	h := Hit{RouteID: c.routeID, Lang: c.lang, StartMs: c.startMs}
-	var playback string
-	err := s.db.QueryRow(ctx, `
-		SELECT w.id::text, w.title, r.source_domain, r.page_url, COALESCE(r.embed_url, ''), r.playback_mode,
+// hydrateAll adds work, route, exact timestamp and snippet to every picked
+// window in three batched queries, whatever the number of hits.
+func (s *Store) hydrateAll(ctx context.Context, picked []*candidate, q string) ([]Hit, error) {
+	hits := make([]Hit, len(picked))
+	if len(picked) == 0 {
+		return hits, nil
+	}
+	routeIDs := make([]string, len(picked))
+	langs := make([]string, len(picked))
+	starts := make([]int32, len(picked))
+	ends := make([]int32, len(picked))
+	for i, c := range picked {
+		routeIDs[i], langs[i], starts[i], ends[i] = c.routeID, c.lang, int32(c.startMs), int32(c.endMs)
+		hits[i] = Hit{RouteID: c.routeID, Lang: c.lang, StartMs: c.startMs}
+	}
+
+	// 1. Route and work details.
+	type routeInfo struct {
+		workID, title, domain, page, embed, playback, seek, thumb string
+	}
+	info := map[string]routeInfo{}
+	rows, err := s.db.Query(ctx, `
+		SELECT r.id::text, w.id::text, w.title, r.source_domain, r.page_url, COALESCE(r.embed_url, ''), r.playback_mode,
 		       r.seek_capability, COALESCE(w.metadata->>'thumbnail_url', '')
-		FROM availability_routes r JOIN canonical_works w ON w.id = r.work_id WHERE r.id = $1`, c.routeID).
-		Scan(&h.WorkID, &h.Title, &h.Domain, &h.PageURL, &h.EmbedURL, &playback, &h.Seek, &h.ThumbnailURL)
+		FROM availability_routes r JOIN canonical_works w ON w.id = r.work_id
+		WHERE r.id = ANY($1::uuid[])`, routeIDs)
 	if err != nil {
-		return Hit{}, fmt.Errorf("moments: hydrate: %w", err)
+		return nil, fmt.Errorf("moments: hydrate routes: %w", err)
 	}
-	if playback != "INLINE_SANDBOX" || !strings.HasPrefix(h.EmbedURL, "https://") {
-		h.EmbedURL, h.Seek = "", "" // only verified embeds play inline (ADR 0006)
+	for rows.Next() {
+		var id string
+		var ri routeInfo
+		if err := rows.Scan(&id, &ri.workID, &ri.title, &ri.domain, &ri.page, &ri.embed, &ri.playback, &ri.seek, &ri.thumb); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		info[id] = ri
 	}
+	rows.Close()
 
-	// The exact moment: the best text-matching cue in the window, else its
-	// first cue. Lexical matching works in any language.
-	var cueText string
-	var auto bool
-	err = s.db.QueryRow(ctx, `
-		SELECT start_ms, text, auto_generated FROM media_moments
-		WHERE route_id = $1 AND lang = $2 AND start_ms >= $3 AND start_ms < $4
-		ORDER BY ts_rank_cd(text_tsv, websearch_to_tsquery('simple', $5)) DESC, start_ms
-		LIMIT 1`, c.routeID, c.lang, c.startMs, c.startMs+WindowMs, q).Scan(&h.StartMs, &cueText, &auto)
+	// 2. The exact moment in each window: the best text-matching cue, else
+	// the window's first cue (lexical matching works in any language).
+	cueText := make([]string, len(picked))
+	rows, err = s.db.Query(ctx, `
+		SELECT h.idx, m.start_ms, m.text, m.auto_generated
+		FROM unnest($1::uuid[], $2::text[], $3::int[], $4::int[]) WITH ORDINALITY AS h(route_id, lang, wstart, wend, idx)
+		JOIN LATERAL (
+			SELECT start_ms, text, auto_generated FROM media_moments m
+			WHERE m.route_id = h.route_id AND m.lang = h.lang AND m.start_ms >= h.wstart AND m.start_ms <= h.wend
+			ORDER BY ts_rank_cd(m.text_tsv, websearch_to_tsquery('simple', $5)) DESC, m.start_ms
+			LIMIT 1
+		) m ON true`, routeIDs, langs, starts, ends, q)
 	if err != nil {
-		h.StartMs, cueText = c.startMs, ""
+		return nil, fmt.Errorf("moments: hydrate cues: %w", err)
 	}
-	h.Auto = auto
+	for rows.Next() {
+		var idx int64
+		var start int
+		var text string
+		var auto bool
+		if err := rows.Scan(&idx, &start, &text, &auto); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		i := int(idx) - 1
+		hits[i].StartMs, hits[i].Auto, cueText[i] = start, auto, text
+	}
+	rows.Close()
 
-	// A short highlighted excerpt around the match. Only for text matches:
-	// for meaning-only matches the highlighter would mark stray common words
-	// ("the") that the language-neutral configuration keeps.
-	h.Snippet = ""
-	if lexical {
-		err = s.db.QueryRow(ctx, `
-		SELECT ts_headline('simple', $1, websearch_to_tsquery('simple', $2),
-		       'StartSel=' || chr(2) || ', StopSel=' || chr(3) || ', MaxWords=28, MinWords=12, MaxFragments=1, FragmentDelimiter=" … "')`,
-			c.text, q).Scan(&h.Snippet)
-		if err != nil {
-			h.Snippet = ""
+	// 3. Highlighted excerpts, only for text matches: for meaning-only matches
+	// the highlighter would mark stray common words ("the") that the
+	// language-neutral configuration keeps.
+	var lexTexts []string
+	var lexIdx []int
+	for i, c := range picked {
+		if c.lexRank > 0 {
+			lexTexts = append(lexTexts, c.text)
+			lexIdx = append(lexIdx, i)
 		}
 	}
-	if !strings.Contains(h.Snippet, MarkStart) {
-		// Semantic-only match: show the moment's own caption line.
-		h.Snippet = clipRunes(firstNonEmpty(cueText, c.text), 220)
+	if len(lexTexts) > 0 {
+		rows, err = s.db.Query(ctx, `
+			SELECT t.idx, ts_headline('simple', t.txt, websearch_to_tsquery('simple', $2),
+			       'StartSel=' || chr(2) || ', StopSel=' || chr(3) || ', MaxWords=28, MinWords=12, MaxFragments=1, FragmentDelimiter=" … "')
+			FROM unnest($1::text[]) WITH ORDINALITY AS t(txt, idx)`, lexTexts, q)
+		if err != nil {
+			return nil, fmt.Errorf("moments: hydrate snippets: %w", err)
+		}
+		for rows.Next() {
+			var idx int64
+			var snip string
+			if err := rows.Scan(&idx, &snip); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			hits[lexIdx[int(idx)-1]].Snippet = snip
+		}
+		rows.Close()
 	}
-	h.DeepLink = DeepLink(h.PageURL, h.StartMs/1000)
-	return h, nil
+
+	for i, c := range picked {
+		ri, ok := info[c.routeID]
+		if !ok {
+			continue
+		}
+		h := &hits[i]
+		h.WorkID, h.Title, h.Domain, h.PageURL, h.ThumbnailURL = ri.workID, ri.title, ri.domain, ri.page, ri.thumb
+		if ri.playback == "INLINE_SANDBOX" && strings.HasPrefix(ri.embed, "https://") {
+			h.EmbedURL, h.Seek = ri.embed, ri.seek // only verified embeds play inline (ADR 0006)
+		}
+		if !strings.Contains(h.Snippet, MarkStart) {
+			// Meaning-only match: show the moment's own caption line.
+			h.Snippet = clipRunes(firstNonEmpty(cueText[i], c.text), 220)
+		}
+		h.DeepLink = DeepLink(h.PageURL, h.StartMs/1000)
+	}
+	// Drop hits whose route vanished between ranking and hydration.
+	out := hits[:0]
+	for _, h := range hits {
+		if h.PageURL != "" {
+			out = append(out, h)
+		}
+	}
+	return out, nil
 }
 
 var (
