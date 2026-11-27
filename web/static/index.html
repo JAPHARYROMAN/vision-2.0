@@ -5,14 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>VISION</title>
   <link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script>
+  <script type="module" src="/app.js"></script>
 </head>
 <body>
+  <a class="skip-link" href="#view">Skip to content</a>
+
   <header class="top">
     <a class="brand" href="#/">VISION</a>
     <form id="search-form" class="search" role="search">
       <label class="visually-hidden" for="q">Search titles</label>
-      <input id="q" name="q" type="search" placeholder="Search films and series" autocomplete="off" required>
+      <input id="q" name="q" type="search" placeholder="Search films, series and videos" autocomplete="off" required>
       <button type="submit">Search</button>
     </form>
     <label class="region">
@@ -22,7 +24,21 @@
     </label>
   </header>
 
-  <main id="view" tabindex="-1" aria-live="polite"></main>
+  <!-- Viewing Shell: sandboxed inline player with controls outside the frame. -->
+  <section id="shell" class="shell" aria-labelledby="shell-title" hidden></section>
+
+  <div class="layout">
+    <main id="view" tabindex="-1"></main>
+
+    <aside id="queue" class="queue" aria-labelledby="queue-heading" hidden>
+      <h2 id="queue-heading">Your queue <span id="queue-count"></span></h2>
+      <p class="queue-note">Saved in this browser.</p>
+      <div id="queue-body"></div>
+    </aside>
+  </div>
+
+  <!-- Polite announcements for screen readers (queue changes, playback). -->
+  <div id="announcer" class="visually-hidden" role="status" aria-live="polite"></div>
 
   <footer class="foot">
     <p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p>

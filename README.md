@@ -8,7 +8,7 @@ A neutral, clearnet-only media index and universal availability resolver.
 
 ## Status
 
-Phases 0, 1 and 2 of the build plan are done.
+Phases 0 to 3 of the build plan are done.
 
 | Piece | Where |
 |---|---|
@@ -30,6 +30,9 @@ Phases 0, 1 and 2 of the build plan are done.
 | Per-host liveness rules (A3) | `internal/hosts` |
 | Domain opt-out registry with DNS or file proof, purge | `internal/optout`, `/optout.html` |
 | Crawler, verifier, seeding | `internal/crawler`, `cmd/crawler` |
+| Gated egress proxy for the headless browser | `internal/egress` |
+| Embed verification in headless Chrome (header probe, player detection, media never fetched) | `internal/embedcheck` |
+| Viewing Shell: sandboxed player, YouTube/Vimeo controls, start-time seeking, queue, keyboard and screen-reader support | `web/static/shell.js`, `adapters.js`, `queue.js` |
 
 ## Development
 
@@ -124,7 +127,15 @@ The crawler, the liveness verifier and the opt-out sweep run as containers that 
 docker compose -f deploy/docker-compose.yml --profile crawler up -d --build
 docker compose -f deploy/docker-compose.yml logs -f crawler          # progress every 30 s
 docker compose -f deploy/docker-compose.yml --profile crawler run --rm --no-deps crawler stats
-docker compose -f deploy/docker-compose.yml --profile crawler stop crawler verifier sweeper
+docker compose -f deploy/docker-compose.yml --profile crawler stop crawler verifier sweeper embedcheck
+```
+
+The `embedcheck` service verifies embeds in headless Chrome so that only embeds that render are offered as "Play here" (ADR 0006). To verify locally instead, and to measure how many embeds marked playable still pass:
+
+```sh
+export VISION_CHROME_PATH="C:/Program Files/Google/Chrome/Application/chrome.exe"   # any Chrome or Chromium
+go run ./cmd/crawler embeds -for 10m        # verify embeds that are due
+go run ./cmd/crawler embeds -audit 100      # re-check 100 playable embeds; prints the pass rate
 ```
 
 Seed commands work the same way inside the container, for example `... run --rm --no-deps crawler seed-peertube -limit 100`. Set `VISION_CRAWL_WORKERS` to change crawl concurrency (default 16). Logs are capped at 50 MB per service.

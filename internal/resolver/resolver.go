@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -53,6 +54,10 @@ type Route struct {
 	Domain       string `json:"domain"`
 	PlaybackMode string `json:"playbackMode"`
 	RelationType string `json:"relationType,omitempty"`
+	// EmbedURL is set only for verified INLINE_SANDBOX routes (ADR 0006);
+	// everything else is "Open on host".
+	EmbedURL       string `json:"embedUrl,omitempty"`
+	SeekCapability string `json:"seekCapability,omitempty"`
 }
 
 // LayerStatus reports what one tier contributed.
@@ -280,10 +285,14 @@ func (r *Resolver) openWebLayer(ctx context.Context, work catalog.Work, region s
 	}
 	routes := make([]Route, 0, len(rows))
 	for _, o := range rows {
-		routes = append(routes, Route{
+		rt := Route{
 			Tier: TierOpenWeb, AccessType: o.AccessType, URL: o.PageURL, Domain: o.Domain,
 			PlaybackMode: o.PlaybackMode, RelationType: o.RelationType,
-		})
+		}
+		if o.PlaybackMode == "INLINE_SANDBOX" && strings.HasPrefix(o.EmbedURL, "https://") {
+			rt.EmbedURL, rt.SeekCapability = o.EmbedURL, o.Seek
+		}
+		routes = append(routes, rt)
 	}
 	return LayerEvent{LayerStatus: LayerStatus{Tier: TierOpenWeb, State: StateCached, Routes: len(routes)}, Routes: routes}, nil
 }

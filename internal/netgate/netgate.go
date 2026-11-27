@@ -18,6 +18,7 @@ package netgate
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -344,6 +345,9 @@ type ClientOptions struct {
 	Timeout      time.Duration // whole request, including body read
 	MaxRedirects int
 	UserAgent    string // sent on every request when non-empty
+	// TLS overrides the TLS configuration. Tests use it to trust a local
+	// test certificate; production leaves it nil.
+	TLS *tls.Config
 }
 
 // DefaultClientOptions are the crawler defaults.
@@ -367,6 +371,7 @@ func NewHTTPClient(g *Gate, opts ClientOptions) *http.Client {
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 15 * time.Second,
+		TLSClientConfig:       opts.TLS,
 	}
 	var rt http.RoundTripper = tr
 	if opts.UserAgent != "" {

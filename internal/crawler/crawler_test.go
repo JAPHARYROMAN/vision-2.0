@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"vision/internal/domainpolicy"
+	"vision/internal/embedcheck"
 	"vision/internal/frontier"
 	"vision/internal/ingest"
 	"vision/internal/netgate"
@@ -299,5 +300,103 @@ func TestShutdownReleasesInsteadOfFailing(t *testing.T) {
 	}
 	if c.Stats.Snapshot()["interrupted"] != 1 {
 		t.Fatalf("stats = %s", c.Stats)
+	}
+}
+
+type fakeBrowser struct{ calls atomic.Int32 }
+
+func (f *fakeBrowser) Check(context.Context, string) embedcheck.Result {
+	f.calls.Add(1)
+	return embedcheck.OK
+}
+
+func TestEmbedVerification(t *testing.T) {
+	ts := newTestSite(t) // only for the database fixture
+	c, pool := newTestCrawler(t, ts)
+	ctx := context.Background()
+
+	embeds := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/robots.txt":
+			http.NotFound(w, r)
+		case "/videos/embed/ok":
+			fmt.Fprint(w, "<html>player</html>")
+		case "/videos/embed/xfo":
+			w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+			fmt.Fprint(w, "<html>player</html>")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer embeds.Close()
+	eu, _ := url.Parse(embeds.URL)
+	eap := netip.MustParseAddrPort(eu.Host)
+
+	// Rebuild the gate so it also admits the embed host, and trust its test certificate.
+	su, _ := url.Parse(ts.srv.URL)
+	sap := netip.MustParseAddrPort(su.Host)
+	cfg := netgate.DefaultConfig()
+	cfg.AllowedPorts = append(cfg.AllowedPorts, sap.Port(), eap.Port())
+	cfg.ExtraAllowedPrefixes = []netip.Prefix{netip.PrefixFrom(sap.Addr(), 32)}
+	cfg.Resolver = fakeResolver{site: {sap.Addr()}, "embed-" + site: {eap.Addr()}}
+	c.Gate = netgate.New(cfg)
+	opts := netgate.DefaultClientOptions()
+	opts.TLS = embeds.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	opts.TLS.ServerName = "example.com" // the httptest certificate's name
+	c.Client = netgate.NewHTTPClient(c.Gate, opts)
+	c.Robots = robots.NewChecker(c.Client, robots.NewMemoryStore())
+	defer pool.Exec(ctx, `DELETE FROM domain_policies WHERE domain = $1`, "embed-"+site)
+
+	embedBase := fmt.Sprintf("https://embed-%s:%d/videos/embed/", site, eap.Port())
+	pages := map[string]string{
+		"ok":   embedBase + "ok",
+		"xfo":  embedBase + "xfo",
+		"gone": embedBase + "gone",
+		"http": fmt.Sprintf("http://embed-%s:%d/videos/embed/ok", site, eap.Port()),
+	}
+	for name, embed := range pages {
+		if _, err := c.Ingest.Upsert(ctx, ingest.Candidate{PageURL: ts.origin + "/watch/" + name, Title: name, EmbedURL: embed}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	browser := &fakeBrowser{}
+	// Batches take at most 3 embeds per domain, so this one domain needs two.
+	total := 0
+	for i := 0; i < 5; i++ {
+		n, err := c.EmbedBatch(ctx, browser, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 && n != 3 {
+			t.Fatalf("first batch took %d embeds from one domain, want 3", n)
+		}
+		if n == 0 {
+			break
+		}
+		total += n
+	}
+	if total != 4 {
+		t.Fatalf("checked %d embeds, want 4", total)
+	}
+	want := map[string][2]string{
+		"ok":   {"INLINE_SANDBOX", "OK"},
+		"xfo":  {"EXTERNAL_HANDOFF", "XFO_DENY"},
+		"gone": {"EXTERNAL_HANDOFF", "HTTP_ERROR"},
+		"http": {"EXTERNAL_HANDOFF", "INSECURE"},
+	}
+	for name, w := range want {
+		var mode, result string
+		pool.QueryRow(ctx, `SELECT playback_mode, embed_check_result FROM availability_routes WHERE page_url = $1`,
+			ts.origin+"/watch/"+name).Scan(&mode, &result)
+		if mode != w[0] || result != w[1] {
+			t.Errorf("%s: mode=%s result=%s, want %s %s", name, mode, result, w[0], w[1])
+		}
+	}
+	if n := browser.calls.Load(); n != 1 {
+		t.Errorf("browser ran %d times; only the embed that passed the probe should reach it", n)
+	}
+	if n, _ := c.EmbedBatch(ctx, browser, 100); n != 0 {
+		t.Errorf("%d embeds due again immediately after conclusive checks", n)
 	}
 }

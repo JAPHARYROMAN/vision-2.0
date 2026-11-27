@@ -7,6 +7,7 @@
 //	crawler seed-archive [-collections ...]   queue Internet Archive collections
 //	crawler crawl [-workers 8] [-for 0]       crawl the frontier (until stopped, or for a duration)
 //	crawler verify [-batch 200] [-for 0]      re-check routes that are due (liveness)
+//	crawler embeds [-batch 50] [-for 0]       verify embeds in headless Chrome (VISION_CHROME_PATH)
 //	crawler purge [-every 6h]                 purge opted-out and blocked domains (repeat with -every)
 //	crawler stats                             frontier and index counts
 //
@@ -25,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -33,6 +35,8 @@ import (
 
 	"vision/internal/crawler"
 	"vision/internal/domainpolicy"
+	"vision/internal/egress"
+	"vision/internal/embedcheck"
 	"vision/internal/frontier"
 	"vision/internal/ingest"
 	"vision/internal/netgate"
@@ -50,6 +54,8 @@ const usage = `usage: crawler <command> [flags]
   seed-archive [-collections a,b] queue Internet Archive collections
   crawl [-workers 8] [-for 10m]   crawl the frontier
   verify [-batch 200] [-for 10m]  re-check due routes
+  embeds [-batch 50] [-for 10m]   verify embeds in headless Chrome (Viewing Shell)
+  embeds -audit 100               re-check a sample of playable embeds; report the pass rate
   purge [-every 6h]               purge opted-out domains (repeating with -every)
   stats                           show counts`
 
@@ -162,6 +168,7 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 	batch := fs.Int("batch", 200, "routes per verification batch")
 	dur := fs.Duration("for", 0, "stop after this long (0 = until interrupted)")
 	every := fs.Duration("every", 0, "purge: repeat the sweep at this interval (0 = run once)")
+	audit := fs.Int("audit", 0, "embeds: re-check a random sample of this many playable embeds, report the pass rate, and exit")
 	fs.Parse(args)
 
 	e, err := setup(ctx, log, *workers)
@@ -217,6 +224,39 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 		err := c.RunVerifier(ctx, *batch)
 		stopStats()
 		return err
+	case "embeds":
+		proxy, err := egress.Start(c.Gate, egress.Options{})
+		if err != nil {
+			return err
+		}
+		defer proxy.Close()
+		browser, err := embedcheck.NewBrowser(ctx, embedcheck.BrowserOptions{
+			ExecPath:  os.Getenv("VISION_CHROME_PATH"),
+			ProxyURL:  proxy.URL(),
+			NoSandbox: os.Getenv("VISION_CHROME_NO_SANDBOX") != "",
+		})
+		if err != nil {
+			return fmt.Errorf("start headless Chrome (set VISION_CHROME_PATH): %w", err)
+		}
+		defer browser.Close()
+		if *audit > 0 {
+			checked, ok, err := c.AuditInline(ctx, browser, *audit)
+			if err != nil {
+				return err
+			}
+			rate := 0.0
+			if checked > 0 {
+				rate = 100 * float64(ok) / float64(checked)
+			}
+			log.Info("audit of embeds marked playable", "checked", checked, "still_ok", ok, "pass_rate_pct", fmt.Sprintf("%.1f", rate),
+				"stats", c.Stats.String())
+			return nil
+		}
+		stopStats := reportStats(ctx, log, c)
+		err = c.RunEmbedChecker(ctx, browser, *batch)
+		stopStats()
+		log.Info("egress proxy", "allowed", proxy.Allowed.Load(), "refused", proxy.Refused.Load())
+		return err
 	case "purge":
 		for {
 			domains, routes, err := e.optout.Sweep(ctx)
@@ -238,7 +278,23 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 			}
 		}
 	case "stats":
-		return printStats(ctx, e.pool, c.Frontier, os.Stdout)
+		if err := printStats(ctx, e.pool, c.Frontier, os.Stdout); err != nil {
+			return err
+		}
+		es, err := c.Ingest.EmbedStats(ctx)
+		if err != nil {
+			return err
+		}
+		keys := make([]string, 0, len(es))
+		for k := range es {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		fmt.Fprint(os.Stdout, "embeds    ")
+		for _, k := range keys {
+			fmt.Fprintf(os.Stdout, " %s=%d", k, es[k])
+		}
+		fmt.Fprintln(os.Stdout)
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)

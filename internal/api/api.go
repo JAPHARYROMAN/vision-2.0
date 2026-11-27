@@ -98,7 +98,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Thumbnails of open-web videos come from many hosts, so images may load
 	// from any HTTPS origin; the app sets referrerpolicy="no-referrer" on them.
 	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https:; "+
-		"script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		"script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; "+
+		// The Viewing Shell frames verified HTTPS players only; each frame is also sandboxed.
+		"frame-src https:; media-src 'none'; object-src 'none'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 	h.Set("X-Frame-Options", "DENY")

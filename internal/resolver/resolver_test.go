@@ -420,3 +420,26 @@ func TestInvalidateWork(t *testing.T) {
 	}
 	rc.c.Del(ctx, cacheKey(other, "US"))
 }
+
+func TestOnlyVerifiedEmbedsAreExposed(t *testing.T) {
+	cat := newFakeCatalog()
+	cat.work = catalog.Work{ID: workID, Type: "WEB_VIDEO", Title: "Talk", ExternalIDs: map[string]any{}}
+	cat.open = []catalog.OpenRoute{
+		{Domain: "a.example", PageURL: "https://a.example/w/1", EmbedURL: "https://a.example/videos/embed/1", PlaybackMode: "INLINE_SANDBOX", Seek: "URL_PARAM", AccessType: "FREE_OPEN"},
+		{Domain: "b.example", PageURL: "https://b.example/w/2", EmbedURL: "https://b.example/videos/embed/2", PlaybackMode: "EMBED_UNVERIFIED", AccessType: "FREE_OPEN"},
+		{Domain: "c.example", PageURL: "https://c.example/w/3", EmbedURL: "https://c.example/e/3", PlaybackMode: "EXTERNAL_HANDOFF", AccessType: "FREE_OPEN"},
+	}
+	r, _ := newTestResolver(cat, nil, nil)
+	m, err := r.Resolve(context.Background(), workID, "TZ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Routes[0].EmbedURL != "https://a.example/videos/embed/1" || m.Routes[0].SeekCapability != "URL_PARAM" {
+		t.Fatalf("verified route: %+v", m.Routes[0])
+	}
+	for _, rt := range m.Routes[1:] {
+		if rt.EmbedURL != "" {
+			t.Fatalf("unverified/refused route exposed an embed: %+v", rt)
+		}
+	}
+}

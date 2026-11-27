@@ -183,8 +183,13 @@ func (s *Store) Upsert(ctx context.Context, c Candidate) (Result, error) {
 		_, err = tx.Exec(ctx, `
 			UPDATE availability_routes
 			SET work_id = $2, embed_url = NULLIF($3, ''), relation_type = COALESCE(NULLIF($4, ''), relation_type),
-			    access_type = $5, playback_mode = CASE WHEN playback_mode = 'EMBED_UNVERIFIED' OR $6 = 'EXTERNAL_HANDOFF'
-			                                          THEN $6 ELSE playback_mode END,
+			    access_type = $5,
+			    -- A new or removed embed URL invalidates any earlier verification (ADR 0006).
+			    playback_mode = CASE WHEN $6 = 'EXTERNAL_HANDOFF' THEN 'EXTERNAL_HANDOFF'
+			                         WHEN embed_url IS DISTINCT FROM NULLIF($3, '') THEN 'EMBED_UNVERIFIED'
+			                         ELSE playback_mode END,
+			    embed_checked_at = CASE WHEN embed_url IS DISTINCT FROM NULLIF($3, '') THEN NULL ELSE embed_checked_at END,
+			    embed_check_result = CASE WHEN embed_url IS DISTINCT FROM NULLIF($3, '') THEN NULL ELSE embed_check_result END,
 			    seek_capability = $7, regions = $8, is_alive = TRUE, consecutive_failures = 0,
 			    last_verified_at = NOW(), discovered_via = $9, caption_tracks = $10
 			WHERE id = $1`,

@@ -221,7 +221,7 @@ func TestSecurityHeadersAndStatic(t *testing.T) {
 		t.Fatalf("index: %d %s", rec.Code, rec.Body)
 	}
 	csp := rec.Header().Get("Content-Security-Policy")
-	for _, want := range []string{"default-src 'self'", "script-src 'self'", "frame-ancestors 'none'", "img-src 'self' https:"} {
+	for _, want := range []string{"default-src 'self'", "script-src 'self'", "frame-ancestors 'none'", "img-src 'self' https:", "frame-src https:", "object-src 'none'"} {
 		if !strings.Contains(csp, want) {
 			t.Errorf("CSP missing %q: %s", want, csp)
 		}

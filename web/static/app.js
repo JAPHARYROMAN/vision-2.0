@@ -1,7 +1,9 @@
-// VISION Phase 1 web app: title search and availability.
+// VISION web app: title search, availability, the Viewing Shell and the queue.
 // All server data is inserted with textContent or validated attributes,
-// never as HTML.
-"use strict";
+// never as HTML. (ES module: strict mode is implicit.)
+
+import { Queue } from "./queue.js";
+import { Shell } from "./shell.js";
 
 const view = document.getElementById("view");
 const form = document.getElementById("search-form");
@@ -34,6 +36,17 @@ const TIER_TEXT = {
 };
 
 let activeStream = null;
+let currentWork = null;
+
+const liveRegion = document.getElementById("announcer");
+function announce(text) {
+  liveRegion.textContent = "";
+  // A fresh text node makes screen readers announce repeated messages too.
+  requestAnimationFrame(() => { liveRegion.textContent = text; });
+}
+
+const queue = new Queue();
+const shell = new Shell(document.getElementById("shell"), queue, announce);
 
 // ---------- helpers ----------
 
@@ -150,7 +163,10 @@ function showWork(id) {
   const src = new EventSource(`/api/v1/resolve/${encodeURIComponent(id)}?region=${region()}`);
   activeStream = src;
 
-  src.addEventListener("work", (e) => renderWorkHeader(header, JSON.parse(e.data)));
+  src.addEventListener("work", (e) => {
+    currentWork = JSON.parse(e.data);
+    renderWorkHeader(header, currentWork);
+  });
   src.addEventListener("layer", (e) => {
     const layer = JSON.parse(e.data);
     layers[layer.tier] = layer;
@@ -198,6 +214,25 @@ function renderWorkHeader(node, w) {
   document.title = `${w.title} · VISION`;
 }
 
+// queueItem turns a route into a queue entry. Only routes the resolver marked
+// as verified carry an embedUrl; everything else is opened on its host.
+function queueItem(r) {
+  const url = safeURL(r.url);
+  if (!url) return null;
+  const embed = typeof r.embedUrl === "string" && r.embedUrl.startsWith("https://") ? r.embedUrl : "";
+  const name = r.providerName || r.domain;
+  const workTitle = currentWork ? currentWork.title : name;
+  return {
+    key: embed || url,
+    title: r.providerName ? `${workTitle} (${name})` : workTitle,
+    domain: r.domain,
+    url,
+    embedUrl: embed,
+    seek: r.seekCapability || "NONE",
+    workId: currentWork ? currentWork.id : "",
+  };
+}
+
 function renderRoutes(node, routes) {
   node.replaceChildren();
   for (const [type, label] of ACCESS) {
@@ -205,18 +240,41 @@ function renderRoutes(node, routes) {
     if (!items.length) continue;
     const list = el("ul", { class: "routes" });
     for (const r of items) {
-      const href = safeURL(r.url);
+      const item = queueItem(r);
+      if (!item) continue;
       const logo = safeURL(r.logoUrl);
       const name = r.providerName || r.domain;
-      list.append(
-        el("li", {},
-          el("a", { class: "route", href: href || "#", target: "_blank", rel: "noopener noreferrer" },
+      const inline = item.embedUrl !== "";
+
+      // Route indicator (spec Section 9): the label says exactly what happens.
+      const primary = inline
+        ? el("button", { type: "button", class: "route-main" },
             logo ? el("img", { src: logo, alt: "", width: 40, height: 40, referrerpolicy: "no-referrer" }) : el("span", { class: "nologo" }),
             el("span", { class: "route-name" }, name),
-            el("span", { class: "route-how" }, `Open on ${r.domain}`),
-          ),
-        ),
-      );
+            el("span", { class: "route-how" }, `Play here · from ${r.domain}`))
+        : el("a", { class: "route-main", href: item.url, target: "_blank", rel: "noopener noreferrer" },
+            logo ? el("img", { src: logo, alt: "", width: 40, height: 40, referrerpolicy: "no-referrer" }) : el("span", { class: "nologo" }),
+            el("span", { class: "route-name" }, name),
+            el("span", { class: "route-how" }, `Open on ${r.domain} (new tab)`));
+      if (inline) {
+        primary.addEventListener("click", () => {
+          queue.setCurrent(queue.add(item));
+          shell.open(item, { opener: primary });
+        });
+      }
+
+      const queued = queue.has(item.key);
+      const add = el("button", { type: "button", class: "route-queue", "aria-label": `Add ${name} to queue` },
+        queued ? "Queued" : "Add to queue");
+      if (queued) add.disabled = true;
+      add.addEventListener("click", () => {
+        queue.add(item);
+        add.textContent = "Queued";
+        add.disabled = true;
+        announce(`Added ${item.title} to your queue.`);
+      });
+
+      list.append(el("li", { class: inline ? "route inline" : "route" }, primary, add));
     }
     node.append(el("section", { class: "group" }, el("h2", {}, label), list));
   }
@@ -224,6 +282,38 @@ function renderRoutes(node, routes) {
     node.append(message(`No known ways to watch in ${region()} yet.`));
   }
 }
+
+// ---------- queue panel ----------
+
+function renderQueue() {
+  const panel = document.getElementById("queue");
+  const items = queue.items;
+  document.getElementById("queue-count").textContent = items.length ? `(${items.length})` : "";
+  const list = el("ol", { class: "queue-list" });
+  items.forEach((it, i) => {
+    const current = i === queue.current;
+    const play = el("button", { type: "button", class: "queue-play", "aria-current": current ? "true" : null },
+      el("span", { class: "queue-title" }, it.title),
+      el("span", { class: "queue-how" }, it.embedUrl ? `Play here · ${it.domain}` : `Open on ${it.domain}`));
+    play.addEventListener("click", () => shell.playIndex(i));
+    const remove = el("button", { type: "button", class: "queue-remove", "aria-label": `Remove ${it.title} from queue` }, "Remove");
+    remove.addEventListener("click", () => {
+      queue.remove(i);
+      announce(`Removed ${it.title} from your queue.`);
+    });
+    list.append(el("li", { class: current ? "current" : null }, play, remove));
+  });
+  const body = document.getElementById("queue-body");
+  body.replaceChildren(items.length ? list : el("p", { class: "message" }, "Nothing queued yet. Use “Add to queue” on any title."));
+  if (items.length) {
+    const clear = el("button", { type: "button", class: "queue-clear" }, "Clear queue");
+    clear.addEventListener("click", () => { queue.clear(); announce("Queue cleared."); });
+    body.append(clear);
+  }
+  panel.hidden = false;
+}
+
+queue.addEventListener("change", renderQueue);
 
 function renderStatus(node, layers, done, fromCache) {
   const parts = Object.values(layers)
@@ -254,4 +344,5 @@ form.addEventListener("submit", (e) => {
 
 window.addEventListener("hashchange", route);
 initRegion();
+renderQueue();
 route();
