@@ -206,8 +206,12 @@ func (s *Store) Search(ctx context.Context, q string, emb QueryEmbedder, o Searc
 			rows.Close()
 		}
 	}
+	return s.fuse(ctx, q, cands, o, semantic)
+}
 
-	// Reciprocal rank fusion.
+// fuse ranks the candidates of both lists with reciprocal rank fusion (and
+// the reranker, when set), drops overlapping windows, and hydrates the hits.
+func (s *Store) fuse(ctx context.Context, q string, cands map[string]*candidate, o SearchOptions, semantic bool) ([]Hit, bool, error) {
 	list := make([]*candidate, 0, len(cands))
 	for _, c := range cands {
 		list = append(list, c)

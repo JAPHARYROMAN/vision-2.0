@@ -59,8 +59,8 @@ func (s *Server) routeWorkspace() {
 	})
 	s.mux.HandleFunc("GET /api/v1/me", s.me)
 	s.mux.HandleFunc("PUT /api/v1/me/rules", s.signedIn(s.putRules))
-	s.mux.HandleFunc("GET /api/v1/me/export", s.signedIn(s.export))
-	s.mux.HandleFunc("DELETE /api/v1/me", s.signedIn(s.deleteAccount))
+	s.mux.HandleFunc("GET /api/v1/me/export", s.sessionOnly(s.export))
+	s.mux.HandleFunc("DELETE /api/v1/me", s.sessionOnly(s.deleteAccount))
 
 	s.mux.HandleFunc("GET /api/v1/topics", s.signedIn(s.listTopics))
 	s.mux.HandleFunc("POST /api/v1/topics", s.signedIn(s.saveTopic))
@@ -85,12 +85,14 @@ func (s *Server) routeWorkspace() {
 type userHandler func(w http.ResponseWriter, r *http.Request, userID string)
 
 // signedIn requires a session, and for state-changing methods a same-origin
-// JSON request.
+// JSON request. Requests with a browser companion's bearer token are exempt
+// from the same-origin check: they carry no cookie a forged request could
+// borrow (ADR 0010).
 func (s *Server) signedIn(h userHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet {
-			if !auth.SameOrigin(r) {
+			if !auth.HasBearer(r) && !auth.SameOrigin(r) {
 				writeError(w, http.StatusForbidden, "cross-site request refused")
 				return
 			}

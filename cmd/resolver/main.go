@@ -49,6 +49,7 @@ import (
 	"vision/internal/frontier"
 	"vision/internal/graph"
 	"vision/internal/ingest"
+	"vision/internal/lookup"
 	"vision/internal/moments"
 	"vision/internal/netgate"
 	"vision/internal/optout"
@@ -183,7 +184,7 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		}
 	}
 	apiCfg := api.Config{DefaultRegion: region, Static: web.Static(), OptOut: optOut, Moments: moments.NewStore(pool),
-		Graph: graph.New(pool), Invalidate: optOut.Invalidate}
+		Graph: graph.New(pool), Invalidate: optOut.Invalidate, Lookup: lookup.New(pool)}
 	var timelineEmb timeline.Embedder
 	if u := env("VISION_EMBED_URL", ""); u != "" {
 		client := embed.New(u)
@@ -298,8 +299,8 @@ func configureAccounts(ctx context.Context, owner *pgxpool.Pool, cfg *api.Config
 		appPool.Close()
 		return err
 	}
-	cfg.Auth, cfg.Workspace = svc, ws
-	go func() { // expired sessions are swept hourly
+	cfg.Auth, cfg.Workspace, cfg.Companions = svc, ws, svc
+	go func() { // expired sessions and companion tokens are swept hourly
 		defer appPool.Close()
 		t := time.NewTicker(time.Hour)
 		defer t.Stop()

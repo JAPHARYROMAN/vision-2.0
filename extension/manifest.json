@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "VISION companion",
+  "version": "0.1.0",
+  "description": "Where to watch a highlighted title, search inside the video you are watching, and clip notes to your VISION workspace.",
+  "minimum_chrome_version": "121",
+  "permissions": ["activeTab", "contextMenus", "storage", "scripting"],
+  "optional_host_permissions": ["http://127.0.0.1/*", "http://localhost/*", "https://*/*"],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"],
+    "type": "module"
+  },
+  "action": {
+    "default_title": "VISION",
+    "default_popup": "popup.html"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https:; connect-src http://127.0.0.1:* http://localhost:* https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "companion@vision.localhost",
+      "strict_min_version": "128.0"
+    }
+  }
+}

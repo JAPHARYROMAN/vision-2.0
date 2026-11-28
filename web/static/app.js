@@ -7,6 +7,7 @@ import { Shell } from "./shell.js";
 import { el, safeURL, typeLabel, message, timecode } from "./ui.js";
 import * as ws from "./workspace.js";
 import * as g from "./graph.js";
+import { showConnect } from "./companion.js";
 
 const view = document.getElementById("view");
 const form = document.getElementById("search-form");
@@ -415,6 +416,11 @@ function route() {
   if (review) {
     if (activeStream) activeStream.close();
     return g.showReview(view, account, announce, Number(review[1] || 0));
+  }
+  const connect = hash.match(/^#\/companion\/connect\/([A-Za-z0-9_-]+)$/);
+  if (connect) {
+    if (activeStream) activeStream.close();
+    return showConnect(view, account, announce, connect[1]);
   }
   if (hash === "#/me") {
     if (activeStream) activeStream.close();

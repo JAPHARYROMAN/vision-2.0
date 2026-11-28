@@ -45,7 +45,7 @@ func (s *Server) routeGraph() {
 
 // admin wraps signedIn with the reviewer check.
 func (s *Server) admin(h userHandler) http.HandlerFunc {
-	return s.signedIn(func(w http.ResponseWriter, r *http.Request, uid string) {
+	return s.sessionOnly(func(w http.ResponseWriter, r *http.Request, uid string) {
 		if !s.cfg.Auth.IsAdmin(r.Context(), uid) {
 			writeError(w, http.StatusForbidden, "only reviewers can do this")
 			return

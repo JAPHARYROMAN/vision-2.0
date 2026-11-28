@@ -83,6 +83,10 @@ type Config struct {
 	Timeline *timeline.Builder
 	// Invalidate drops cached manifests for works whose routes changed.
 	Invalidate func(ctx context.Context, workIDs []string)
+	// Lookup finds the video behind a page and Companions connects browser
+	// extensions (ADR 0010); nil disables each.
+	Lookup     PageLookup
+	Companions Companions
 }
 
 // Server is the HTTP handler.
@@ -120,6 +124,7 @@ func New(works Works, res Resolver, cfg Config, log *slog.Logger) *Server {
 		s.mux.HandleFunc("GET /api/v1/me", s.me)
 	}
 	s.routeGraph()
+	s.routeCompanion()
 	if cfg.OptOut != nil {
 		s.limiter = newRateLimiter(10, time.Minute)
 		s.mux.HandleFunc("POST /api/v1/optout", s.optOutRequest)
@@ -211,6 +216,10 @@ func (s *Server) moments(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Embedder != nil {
 		emb = &memoEmbedder{inner: s.cfg.Embedder}
 	}
+	if route := r.URL.Query().Get("route"); route != "" {
+		s.routeMoments(ctx, w, r, route, q, limit, emb)
+		return
+	}
 	semantic := false
 	hits, bands, err := rules.WithFallback(rs, func(x rules.Rules) ([]moments.Hit, error) {
 		h, sem, err := s.cfg.Moments.Search(ctx, q, emb, moments.SearchOptions{Region: region, Limit: limit, Rules: x, Reranker: s.cfg.Reranker})
@@ -228,6 +237,34 @@ func (s *Server) moments(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store") // may reflect saved rules
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": hits, "semantic": semantic, "fallback": orEmpty(bands), "rules": rs})
+}
+
+// routeMoments searches inside one video (the browser companion's "search
+// this video"). Rules do not filter it: the user is already watching.
+func (s *Server) routeMoments(ctx context.Context, w http.ResponseWriter, r *http.Request, route, q string, limit int, emb moments.QueryEmbedder) {
+	rs, ok := s.cfg.Moments.(RouteMoments)
+	if !ok || !catalog.ValidID(route) {
+		writeError(w, http.StatusNotFound, "unknown video")
+		return
+	}
+	hits, semantic, err := rs.SearchRoute(ctx, route, q, emb, moments.SearchOptions{Limit: limit, Reranker: s.cfg.Reranker})
+	if errors.Is(err, moments.ErrUnknownRoute) {
+		writeError(w, http.StatusNotFound, "unknown video")
+		return
+	}
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	if hits == nil {
+		hits = []moments.Hit{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": hits, "semantic": semantic, "route": route})
+}
+
+// RouteMoments is moment search inside one video.
+type RouteMoments interface {
+	SearchRoute(ctx context.Context, routeID, q string, emb moments.QueryEmbedder, o moments.SearchOptions) ([]moments.Hit, bool, error)
 }
 
 // ---------- opt-out registry ----------

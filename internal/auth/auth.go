@@ -285,7 +285,12 @@ func (s *Service) Logout(w http.ResponseWriter, r *http.Request) {
 }
 
 // User returns the signed-in user's ID for a request, or "" when signed out.
+// A request with a bearer token is authenticated by that token only; its
+// cookies are ignored (see companion.go).
 func (s *Service) User(r *http.Request) (string, error) {
+	if t, ok := bearer(r); ok {
+		return s.companionUser(r, t)
+	}
 	c, err := r.Cookie(s.sessionCookie())
 	if err != nil || c.Value == "" || len(c.Value) > 100 {
 		return "", nil
@@ -327,7 +332,11 @@ func (s *Service) IsAdmin(ctx context.Context, userID string) bool {
 // SweepSessions deletes expired sessions.
 func (s *Service) SweepSessions(ctx context.Context) (int64, error) {
 	tag, err := s.db.Exec(ctx, `DELETE FROM sessions WHERE expires_at <= $1`, s.now())
-	return tag.RowsAffected(), err
+	if err != nil {
+		return 0, err
+	}
+	n, err := s.SweepCompanions(ctx)
+	return tag.RowsAffected() + n, err
 }
 
 // ClearSession removes the session cookie (after account deletion).

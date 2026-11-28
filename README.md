@@ -8,7 +8,7 @@ A neutral, clearnet-only media index and universal availability resolver.
 
 ## Status
 
-Phases 0 to 6 of the build plan are done.
+Phases 0 to 7 of the build plan are done.
 
 | Piece | Where |
 |---|---|
@@ -42,6 +42,7 @@ Phases 0 to 6 of the build plan are done.
 | Personal workspace with row-level security: rules, topics, queue, collections, timestamped notes, export, account deletion | `internal/workspace`, `web/static/workspace.js` |
 | Canonical graph: scored "possibly the same work" candidates, reviewed and undoable merges, aliases | `internal/graph`, `#/review` |
 | Topic timelines: events by meaning and date, primary sources vs commentary, catch-up since last visit | `internal/timeline`, `web/static/graph.js` |
+| Browser companion (Manifest V3): where to watch a highlighted title, search inside the current video, queue, notes, site blocks; revocable bearer tokens; page lookup by address | `extension/` ([install](extension/README.md)), `internal/lookup`, `internal/auth/companion.go` |
 
 ## Development
 

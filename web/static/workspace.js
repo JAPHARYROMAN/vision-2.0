@@ -4,6 +4,7 @@
 
 import { el, safeURL, message, timecode, typeLabel } from "./ui.js";
 import { fromServer } from "./queue.js";
+import { companionsSection } from "./companion.js";
 
 // ---------- API ----------
 
@@ -281,7 +282,7 @@ export async function showWorkspace(view, account, ctx) {
   const topicsBox = el("section", { "aria-labelledby": "topics-h" }, el("h2", { id: "topics-h" }, "Saved topics"));
   const colBox = el("section", { "aria-labelledby": "cols-h" }, el("h2", { id: "cols-h" }, "Collections"));
   const notesBox = el("section", { "aria-labelledby": "allnotes-h" }, el("h2", { id: "allnotes-h" }, "All notes"));
-  sections.append(topicsBox, colBox, notesBox, dataSection(account, announce));
+  sections.append(topicsBox, colBox, notesBox, companionsSection(announce), dataSection(account, announce));
 
   // Topics.
   const renderTopics = async () => {

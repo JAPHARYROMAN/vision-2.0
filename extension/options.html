@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>VISION companion settings</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="page">
+  <h1>VISION companion</h1>
+
+  <section>
+    <h2>Server</h2>
+    <form id="server-form">
+      <label for="server">VISION address</label>
+      <input id="server" type="url" required>
+      <p class="muted">Use https, or http only for VISION running on this computer.</p>
+      <label for="region">Your country (two letters)</label>
+      <input id="region" maxlength="2" pattern="[A-Za-z]{2}">
+      <button type="submit">Save</button>
+      <p id="server-status" class="status" role="status"></p>
+    </form>
+  </section>
+
+  <section>
+    <h2>Account</h2>
+    <p id="account-status">Checking…</p>
+    <button type="button" id="connect">Connect account</button>
+    <button type="button" id="disconnect" class="secondary" hidden>Disconnect</button>
+  </section>
+
+  <section>
+    <h2>Privacy</h2>
+    <ul>
+      <li>The companion reads nothing on its own. It acts only when you open its popup or use “Where to watch”.</li>
+      <li>It sends VISION only the text you highlight or the address of the tab you open the popup on, and never your browsing history.</li>
+      <li>It reads the current video's playing time only when you clip a note, and moves it only when you pick a search result.</li>
+      <li>Its connection is a revocable token, not your VISION password or cookie. Disconnect it here or from your VISION workspace.</li>
+    </ul>
+  </section>
+  <script type="module" src="options.js"></script>
+</body>
+</html>
