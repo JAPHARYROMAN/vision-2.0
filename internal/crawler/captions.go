@@ -242,9 +242,18 @@ func (c *Crawler) loadHLS(ctx context.Context, body []byte, base *url.URL, ref s
 	return out, nil
 }
 
-// RunCaptions fetches captions until ctx ends.
-func (c *Crawler) RunCaptions(ctx context.Context, batch int) error {
+// RunCaptions fetches captions until ctx ends. Before each batch it asks may,
+// when set, whether to fetch now; a "no" waits a minute and asks again
+// (see captionGate).
+func (c *Crawler) RunCaptions(ctx context.Context, batch int, may func(context.Context) bool) error {
 	for ctx.Err() == nil {
+		if may != nil && !may(ctx) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(c.cfg().Idle * 12):
+			}
+			continue
+		}
 		n, err := c.CaptionBatch(ctx, batch)
 		if err != nil {
 			c.Log.Error("caption batch failed", "err", err)

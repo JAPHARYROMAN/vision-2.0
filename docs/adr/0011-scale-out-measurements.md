@@ -75,6 +75,15 @@ The planner used it, and for "volcanic eruptions" stemming found 44 English wind
 
 The looser matches crowd the text list in rank fusion and push good meaning matches down. Ranking them also means stemming each matched window on the fly. The test sets contain no "different word form" queries, which is where stemming helps, so a fair retrial needs that category first. The migration, code and index were removed.
 
+### Kept: caption fetching is throttled to the embedding rate
+
+The `moments` worker stops fetching captions while at least 50,000 windows wait for an embedding, and resumes at 20,000 (`-backlog-high`, `-backlog-low`; 0 disables).
+
+- **Pause and resume.** The gap between the two thresholds stops it switching back and forth. While paused it re-checks once a minute.
+- **The check is cheap.** It counts at most 50,001 entries of the partial "unembedded" index, so its cost does not grow with the backlog.
+- **What changes.** Once a window is fetched, it gets meaning search within minutes rather than after a backlog that kept growing. Caption fetching runs at the speed embedding can absorb.
+- **Measured right after deployment:** the backlog stood at 2.29M windows and fell at 97 a second with fetching paused, about 6.5 hours until fetching resumes.
+
 ### Not needed yet: partitioning and read replicas
 
 At 4.3M windows and 9.6M cues, per-video lookups are B-tree index scans and nothing measured points at table size. Partitioning would add one HNSW graph per partition for every query to search. A replica on the same disk would not remove the contention measured above.
@@ -85,9 +94,6 @@ At 4.3M windows and 9.6M cues, per-video lookups are B-tree index scans and noth
 
 ## Consequences
 
-- **The measured need is embedding throughput:** HNSW inserts limited by random reads, about 93 windows a second against about 140 arriving. Options for the next round:
-  - more memory for Docker, so the 4.9 GB index stays cached;
-  - throttling caption fetching to the embedding rate;
-  - bulk embedding with a periodic index rebuild instead of row-by-row inserts.
+- **Embedding throughput is still the ceiling.** HNSW inserts are limited by random reads, at about 93–97 windows a second. Throttling keeps the backlog bounded, but it also caps how fast new videos become searchable. The next options, should more throughput be needed, are more memory for Docker (so the 4.9 GB index stays cached) or bulk embedding with a periodic index rebuild instead of row-by-row inserts.
 - **The frontier needs widening for the crawler to do anything.** Web Data Commons publishes no VideoObject subset. Its 2024 Movie subset (1.85M pages on 8,969 hosts, 1.8 GB) and TVEpisode subset (221k pages on 1,065 hosts, 250 MB) list hosts with Movie and TV markup. Many of those are catalogue sites or unauthorized streaming sites, so which hosts to crawl is a product decision, not a measurement.
 - **The evaluation harness now drives these decisions.** Both rejected changes looked right in theory and lost on the test sets.

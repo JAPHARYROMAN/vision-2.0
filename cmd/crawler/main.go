@@ -62,7 +62,9 @@ const usage = `usage: crawler <command> [flags]
   verify [-batch 200] [-for 10m]  re-check due routes
   embeds [-batch 50] [-for 10m]   verify embeds in headless Chrome (Viewing Shell)
   embeds -audit 100               re-check a sample of playable embeds; report the pass rate
-  moments [-batch 50] [-for 10m]  fetch captions and embed moment windows (VISION_EMBED_URL)
+  moments [-batch 50] [-for 10m] [-backlog-high 50000] [-backlog-low 20000]
+                                  fetch captions and embed moment windows (VISION_EMBED_URL); caption
+                                  fetching pauses while the embedding backlog is full
   moments-eval [-file f.json]     score moment search on a hand-built test set (VISION_RERANK_URL adds a reranked run)
   moments-rewindow                rebuild moment windows from stored cues (after a window-size change)
   purge [-every 6h]               purge opted-out domains (repeating with -every)
@@ -184,6 +186,9 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 	join := fs.Float64("join", 0, "timeline: similarity needed to join an event (0 = default)")
 	every := fs.Duration("every", 0, "purge, candidates: repeat at this interval (0 = run once)")
 	evalFile := fs.String("file", "docs/eval/moments.json", "moments-eval: the test set")
+	backlogHigh := fs.Int("backlog-high", crawler.DefaultBackpressure.High,
+		"moments: pause caption fetching while at least this many windows wait for embeddings (0 = never pause)")
+	backlogLow := fs.Int("backlog-low", crawler.DefaultBackpressure.Low, "moments: resume caption fetching at this many waiting windows")
 	audit := fs.Int("audit", 0, "embeds: re-check a random sample of this many playable embeds, report the pass rate, and exit")
 	fs.Parse(args)
 
@@ -252,7 +257,7 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 			log.Warn("VISION_EMBED_URL not set: fetching captions only; semantic moment search needs embeddings")
 		}
 		stopStats := reportStats(ctx, log, c)
-		err := c.RunMoments(ctx, emb, *batch)
+		err := c.RunMoments(ctx, emb, *batch, crawler.Backpressure{High: *backlogHigh, Low: *backlogLow})
 		stopStats()
 		return err
 	case "moments-rewindow":

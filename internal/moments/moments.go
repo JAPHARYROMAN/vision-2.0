@@ -228,6 +228,15 @@ type PendingWindow struct {
 	Text string
 }
 
+// PendingAtLeast counts windows waiting for an embedding, up to limit. It
+// reads at most limit entries of the partial unembedded index, so it stays
+// cheap however large the backlog is.
+func (s *Store) PendingAtLeast(ctx context.Context, limit int) (int, error) {
+	var n int
+	err := s.db.QueryRow(ctx, `SELECT count(*) FROM (SELECT 1 FROM moment_windows WHERE embedding IS NULL LIMIT $1) p`, limit).Scan(&n)
+	return n, err
+}
+
 // Unembedded returns windows without an embedding, oldest first.
 func (s *Store) Unembedded(ctx context.Context, limit int) ([]PendingWindow, error) {
 	rows, err := s.db.Query(ctx, `
