@@ -8,7 +8,7 @@ A neutral, clearnet-only media index and universal availability resolver.
 
 ## Status
 
-Phases 0 to 7 of the build plan are done.
+Phases 0 to 7 of the build plan are done. Phase 8 (scale-out by measured need) is in progress: see [ADR 0011](docs/adr/0011-scale-out-measurements.md).
 
 | Piece | Where |
 |---|---|

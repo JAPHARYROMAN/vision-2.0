@@ -39,6 +39,38 @@ services:
     logging: *logging
     # Docker's default 64 MB /dev/shm is too small for parallel HNSW index builds.
     shm_size: 1g
+    # Measured on one machine with ~8 GB for Docker (ADR 0011). With 1 GB of
+    # WAL between checkpoints the embedding backlog forced a checkpoint about
+    # every minute. Shared buffers stay small on purpose: raising them to
+    # 1.5 GB halved embedding throughput (93 -> 45 windows/s), because the
+    # kernel's page cache, which holds the HNSW index, shrank by as much,
+    # while warm searches were no faster. Raise them only with more memory.
+    # JIT is off: its compile time exceeded the run time of the short index
+    # lookups search makes.
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=${VISION_PG_SHARED_BUFFERS:-128MB}"
+      - "-c"
+      - "effective_cache_size=${VISION_PG_CACHE_SIZE:-4GB}"
+      - "-c"
+      - "maintenance_work_mem=512MB"
+      - "-c"
+      - "work_mem=16MB"
+      - "-c"
+      - "max_wal_size=4GB"
+      - "-c"
+      - "checkpoint_timeout=15min"
+      - "-c"
+      - "checkpoint_completion_target=0.9"
+      - "-c"
+      - "wal_compression=lz4"
+      - "-c"
+      - "random_page_cost=1.1"
+      - "-c"
+      - "effective_io_concurrency=200"
+      - "-c"
+      - "jit=off"
     environment:
       POSTGRES_USER: vision
       POSTGRES_PASSWORD: vision-dev-only
