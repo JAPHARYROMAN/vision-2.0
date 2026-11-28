@@ -84,6 +84,41 @@ The `moments` worker stops fetching captions while at least 50,000 windows wait 
 - **What changes.** Once a window is fetched, it gets meaning search within minutes rather than after a backlog that kept growing. Caption fetching runs at the speed embedding can absorb.
 - **Measured right after deployment:** the backlog stood at 2.29M windows and fell at 97 a second with fetching paused, about 6.5 hours until fetching resumes.
 
+### Kept: cheaper vector-index inserts and dead-connection detection
+
+**Where the time goes.** A per-relation I/O profile of the embedding updates showed about 1,136 HNSW index page reads and 1,770 buffer hits for each window. The table and all its other indexes together cost about 12 reads per window. Inserting into HNSW means searching the graph for `ef_construction` candidates, and with the 4.9 GB index mostly outside shared buffers, that search dominates.
+
+**Changes and their measured effect:**
+
+- **Embedding workers: 4 → 8** (`-embed-workers`, `VISION_EMBED_WORKERS`).
+
+  | Workers | Windows/s | Postgres CPU |
+  |---|---|---|
+  | 4 | 57 | 170% |
+  | 8 | 70 | 230% |
+  | 16 | 75 | 640% |
+
+  Sixteen workers gain little and would starve searches of CPU.
+- **`ef_construction`: 64 → 32** (migration 000010; 32 is the minimum for m = 16). Throughput rose from 58 to 87 windows a second in a paired run. It applies to inserts from now on, without a rebuild.
+
+  To check the cost, 150 windows were inserted under each setting and each was searched for using its own vector (ef_search 40):
+
+  | Inserted at | Finds itself in top 10 | Itself or an identical vector |
+  |---|---|---|
+  | 64 | 99.3% | 100% |
+  | 32 | 99.3% | 99.3% |
+
+  The difference is one window in 150.
+- **Dead client connections are now detected.** Recreating the `moments` container (during the worker tests) left 20 backends waiting in `ClientRead` mid-batch, apparently because Docker removed the container's network before a FIN reached Postgres. With no keepalives, they would have waited indefinitely.
+
+  Those backends:
+  - held `FOR UPDATE` locks on about 5,000 queued windows, which every worker skipped;
+  - held back the vacuum horizon while 485,000 dead row versions accumulated.
+
+  Postgres now sends TCP keepalives (idle 60 s, interval 10 s, 3 probes) and checks for vanished clients every 10 s while a query runs (`client_connection_check_interval`). After a forced container recreate, no stale backends remained.
+
+**Combined:** about 78 windows a second straight after a Postgres restart and the end of the stale sessions, against 57–60 before, with the cache still cold and vacuum clearing the dead rows. The backlog stood at 1.46M, about 5 hours until caption fetching resumes.
+
 ### Not needed yet: partitioning and read replicas
 
 At 4.3M windows and 9.6M cues, per-video lookups are B-tree index scans and nothing measured points at table size. Partitioning would add one HNSW graph per partition for every query to search. A replica on the same disk would not remove the contention measured above.
@@ -94,6 +129,6 @@ At 4.3M windows and 9.6M cues, per-video lookups are B-tree index scans and noth
 
 ## Consequences
 
-- **Embedding throughput is still the ceiling.** HNSW inserts are limited by random reads, at about 93–97 windows a second. Throttling keeps the backlog bounded, but it also caps how fast new videos become searchable. The next options, should more throughput be needed, are more memory for Docker (so the 4.9 GB index stays cached) or bulk embedding with a periodic index rebuild instead of row-by-row inserts.
+- **Embedding throughput is still the ceiling, now higher.** HNSW inserts remain bound by graph reads and CPU. Throttling keeps the backlog bounded. Beyond the changes above, the remaining options are more memory for Docker (so the 4.9 GB index stays cached) or bulk embedding with periodic index rebuilds.
 - **The frontier needs widening for the crawler to do anything.** Web Data Commons publishes no VideoObject subset. Its 2024 Movie subset (1.85M pages on 8,969 hosts, 1.8 GB) and TVEpisode subset (221k pages on 1,065 hosts, 250 MB) list hosts with Movie and TV markup. Many of those are catalogue sites or unauthorized streaming sites, so which hosts to crawl is a product decision, not a measurement.
 - **The evaluation harness now drives these decisions.** Both rejected changes looked right in theory and lost on the test sets.

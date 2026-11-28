@@ -192,6 +192,7 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 	hostsFile := fs.String("hosts", "", "seed-sites: file with one host or site URL per line (# starts a comment)")
 	backlogHigh := fs.Int("backlog-high", crawler.DefaultBackpressure.High,
 		"moments: pause caption fetching while at least this many windows wait for embeddings (0 = never pause)")
+	embedWorkers := fs.Int("embed-workers", crawler.DefaultEmbedWorkers, "moments: concurrent embedding loops (vector-index inserts)")
 	backlogLow := fs.Int("backlog-low", crawler.DefaultBackpressure.Low, "moments: resume caption fetching at this many waiting windows")
 	audit := fs.Int("audit", 0, "embeds: re-check a random sample of this many playable embeds, report the pass rate, and exit")
 	fs.Parse(args)
@@ -271,7 +272,7 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 			log.Warn("VISION_EMBED_URL not set: fetching captions only; semantic moment search needs embeddings")
 		}
 		stopStats := reportStats(ctx, log, c)
-		err := c.RunMoments(ctx, emb, *batch, crawler.Backpressure{High: *backlogHigh, Low: *backlogLow})
+		err := c.RunMoments(ctx, emb, *batch, crawler.Backpressure{High: *backlogHigh, Low: *backlogLow, EmbedWorkers: *embedWorkers})
 		stopStats()
 		return err
 	case "moments-rewindow":

@@ -71,6 +71,17 @@ services:
       - "effective_io_concurrency=200"
       - "-c"
       - "jit=off"
+      # Recreating a container can drop its connections without a FIN reaching
+      # Postgres. Without keepalives those backends waited forever mid-batch,
+      # holding row locks on queued windows and the vacuum horizon (ADR 0011).
+      - "-c"
+      - "tcp_keepalives_idle=60"
+      - "-c"
+      - "tcp_keepalives_interval=10"
+      - "-c"
+      - "tcp_keepalives_count=3"
+      - "-c"
+      - "client_connection_check_interval=10s"
     environment:
       POSTGRES_USER: vision
       POSTGRES_PASSWORD: vision-dev-only
@@ -145,7 +156,7 @@ services:
   # Fetches captions and embeds moment windows for moment search (ADR 0007).
   moments:
     <<: *vision
-    command: ["moments", "-workers", "8", "-batch", "60"]
+    command: ["moments", "-workers", "8", "-batch", "60", "-embed-workers", "${VISION_EMBED_WORKERS:-8}"]
     depends_on:
       postgres:
         condition: service_healthy

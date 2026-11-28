@@ -20,16 +20,21 @@ func (c *Crawler) EmbedWindowsBatch(ctx context.Context, e Embedder, limit int) 
 	return n, err
 }
 
-// EmbedWorkers is how many embedding loops run at once. Each claims its own
-// batch; with a GPU embedder the database's vector-index inserts are the
-// bottleneck, and they scale across connections.
-const EmbedWorkers = 4
+// DefaultEmbedWorkers is how many embedding loops run at once. Each claims
+// its own batch; with a GPU embedder the database's vector-index inserts are
+// the bottleneck (about a thousand index page reads per window, ADR 0011),
+// and they overlap across connections.
+// Measured (ADR 0011): 4 workers ~57 windows/s, 8 ~70, 16 ~75 at six cores
+// of Postgres CPU, so 8.
+const DefaultEmbedWorkers = 8
 
 // Backpressure keeps caption fetching from outrunning embedding (ADR 0011):
 // fetching pauses while more than High windows wait for a vector, and
-// resumes once at most Low do. Zero High disables it.
+// resumes once at most Low do. Zero High disables it. EmbedWorkers sets the
+// number of embedding loops (DefaultEmbedWorkers when zero).
 type Backpressure struct {
-	High, Low int
+	High, Low    int
+	EmbedWorkers int
 }
 
 // DefaultBackpressure pauses at 50,000 waiting windows (about 9 minutes of
@@ -82,7 +87,11 @@ func (c *Crawler) RunMoments(ctx context.Context, e Embedder, batch int, bp Back
 		defer wg.Done()
 		c.RunCaptions(ctx, batch, c.captionGate(bp))
 	}()
-	for i := 0; e != nil && i < EmbedWorkers; i++ {
+	workers := bp.EmbedWorkers
+	if workers <= 0 {
+		workers = DefaultEmbedWorkers
+	}
+	for i := 0; e != nil && i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
