@@ -2,6 +2,7 @@
 //
 //	crawler check <url>                       run one URL through every gate and fetch it
 //	crawler seed-site <url> [<url>...]        queue a site's sitemaps (from robots.txt)
+//	crawler seed-sites -hosts hosts.txt       queue the sitemaps of every host in a file
 //	crawler seed-url <url> [<url>...]         queue individual pages
 //	crawler seed-peertube [-limit 50]         queue the largest healthy PeerTube instances
 //	crawler seed-archive [-collections ...]   queue Internet Archive collections
@@ -55,6 +56,8 @@ import (
 const usage = `usage: crawler <command> [flags]
   check <url>                     run one URL through every gate and fetch it
   seed-site <url>...              queue a site's sitemaps
+  seed-sites -hosts hosts.txt [-workers 8]
+                                  queue the sitemaps of every host in a file (one host or URL per line)
   seed-url <url>...               queue individual pages
   seed-peertube [-limit 50]       queue PeerTube instances
   seed-archive [-collections a,b] queue Internet Archive collections
@@ -186,6 +189,7 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 	join := fs.Float64("join", 0, "timeline: similarity needed to join an event (0 = default)")
 	every := fs.Duration("every", 0, "purge, candidates: repeat at this interval (0 = run once)")
 	evalFile := fs.String("file", "docs/eval/moments.json", "moments-eval: the test set")
+	hostsFile := fs.String("hosts", "", "seed-sites: file with one host or site URL per line (# starts a comment)")
 	backlogHigh := fs.Int("backlog-high", crawler.DefaultBackpressure.High,
 		"moments: pause caption fetching while at least this many windows wait for embeddings (0 = never pause)")
 	backlogLow := fs.Int("backlog-low", crawler.DefaultBackpressure.Low, "moments: resume caption fetching at this many waiting windows")
@@ -217,6 +221,16 @@ func run(ctx context.Context, log *slog.Logger, cmd string, args []string) error
 			total += n
 		}
 		log.Info("seeded sitemaps", "queued", total)
+	case "seed-sites":
+		if *hostsFile == "" {
+			return errors.New("seed-sites needs -hosts")
+		}
+		sites, err := readSites(*hostsFile)
+		if err != nil {
+			return err
+		}
+		queued, failed := seedSites(ctx, c, sites, *workers, log)
+		log.Info("seeded sites", "sites", len(sites), "queued", queued, "failed", failed)
 	case "seed-url":
 		n, err := c.SeedURLs(ctx, fs.Args())
 		if err != nil {
